@@ -396,6 +396,266 @@ describe('NdbcService.parseRealtimeText windowed group resolution', () => {
   });
 });
 
+// --- #67: the newest timestamped rows, each exactly as the file holds it ---
+
+describe('NdbcService.parseRealtimeText recent rows', () => {
+  let svc: NdbcService;
+
+  beforeEach(() => {
+    svc = makeService();
+  });
+
+  /** 2026-12-05T05:10:00Z — the newest row in the live 46042 draw these cases are modelled on. */
+  const BASE_MS = Date.UTC(2026, 11, 5, 5, 10);
+  const at = (minutesBefore: number): Date => new Date(BASE_MS - minutesBefore * 60_000);
+  /** The five `YY MM DD hh mm` columns for a row N minutes before the newest one. */
+  const timeAt = (minutesBefore: number): string => {
+    const d = at(minutesBefore);
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getUTCFullYear()} ${p(d.getUTCMonth() + 1)} ${p(d.getUTCDate())} ${p(d.getUTCHours())} ${p(d.getUTCMinutes())}`;
+  };
+  const isoAt = (minutesBefore: number): string =>
+    at(minutesBefore).toISOString().replace('.000Z', 'Z');
+
+  const file = (rows: string[]): string => `${HEADER}${UNITS}${rows.join('\n')}\n`;
+
+  const NO_WAVES = { WVHT: 'MM', DPD: 'MM', APD: 'MM', MWD: 'MM' };
+  const ALL_MM = {
+    WDIR: 'MM',
+    WSPD: 'MM',
+    GST: 'MM',
+    PRES: 'MM',
+    ATMP: 'MM',
+    WTMP: 'MM',
+    DEWP: 'MM',
+    ...NO_WAVES,
+  };
+
+  /** The 13 sensor fields of a row that reported none of them. */
+  const NULL_SENSORS = {
+    windDirectionDeg: null,
+    windSpeedMs: null,
+    gustSpeedMs: null,
+    waveHeightM: null,
+    dominantPeriodSec: null,
+    averagePeriodSec: null,
+    meanWaveDirectionDeg: null,
+    pressureHpa: null,
+    airTempC: null,
+    waterTempC: null,
+    dewPointC: null,
+    visibilityNmi: null,
+    tideFt: null,
+  };
+
+  /** The live 46042 rows of 2026-12-05: waves on the 04:50 pass only, PTDY on the 05:00 row. */
+  const LIVE_46042 = [
+    makeRow(timeAt(0), {
+      WDIR: '360',
+      WSPD: '9.0',
+      GST: '11.0',
+      ...NO_WAVES,
+      PRES: '1022.7',
+      ATMP: '14.6',
+      WTMP: '19.2',
+      DEWP: '7.3',
+    }),
+    makeRow(timeAt(10), {
+      WDIR: '360',
+      WSPD: '10.0',
+      GST: '12.0',
+      ...NO_WAVES,
+      PRES: '1022.5',
+      ATMP: '14.7',
+      WTMP: '19.3',
+      DEWP: '7.0',
+      PTDY: '+0.3',
+    }),
+    makeRow(timeAt(20), {
+      WDIR: '360',
+      WSPD: '9.0',
+      GST: '12.0',
+      WVHT: '4.2',
+      DPD: '16',
+      APD: '9.7',
+      MWD: '305',
+      PRES: '1022.4',
+      ATMP: '14.5',
+      WTMP: '19.3',
+      DEWP: '6.5',
+    }),
+    makeRow(timeAt(30)),
+  ];
+
+  it('returns the newest rows newest first, each with its own time and the 13 sensor values', () => {
+    const obs = svc.parseRealtimeText(file(LIVE_46042), '46042', 3);
+
+    expect(obs.recentRows).toEqual([
+      {
+        ...NULL_SENSORS,
+        observedAt: '2026-12-05T05:10:00Z',
+        windDirectionDeg: 360,
+        windSpeedMs: 9,
+        gustSpeedMs: 11,
+        pressureHpa: 1022.7,
+        airTempC: 14.6,
+        waterTempC: 19.2,
+        dewPointC: 7.3,
+      },
+      // PTDY is in the file and is not a reported field: no key carries it.
+      {
+        ...NULL_SENSORS,
+        observedAt: '2026-12-05T05:00:00Z',
+        windDirectionDeg: 360,
+        windSpeedMs: 10,
+        gustSpeedMs: 12,
+        pressureHpa: 1022.5,
+        airTempC: 14.7,
+        waterTempC: 19.3,
+        dewPointC: 7,
+      },
+      {
+        ...NULL_SENSORS,
+        observedAt: '2026-12-05T04:50:00Z',
+        windDirectionDeg: 360,
+        windSpeedMs: 9,
+        gustSpeedMs: 12,
+        waveHeightM: 4.2,
+        dominantPeriodSec: 16,
+        averagePeriodSec: 9.7,
+        meanWaveDirectionDeg: 305,
+        pressureHpa: 1022.4,
+        airTempC: 14.5,
+        waterTempC: 19.3,
+        dewPointC: 6.5,
+      },
+    ]);
+  });
+
+  it("leaves a row's MM waves null while the observation resolves them from an earlier row", () => {
+    const obs = svc.parseRealtimeText(file(LIVE_46042), '46042', 3);
+
+    // The look-back fill (#24) is unchanged...
+    expect(obs.waveHeightM).toBe(4.2);
+    expect(obs.wavesObservedAt).toBe(isoAt(20));
+    // ...and never reaches a raw row.
+    expect(obs.recentRows[0]!.waveHeightM).toBeNull();
+    expect(obs.recentRows[1]!.waveHeightM).toBeNull();
+    expect(obs.recentRows[2]!.waveHeightM).toBe(4.2);
+  });
+
+  it('returns only the newest row when no row count is given', () => {
+    const obs = svc.parseRealtimeText(file(LIVE_46042), '46042');
+
+    expect(obs.recentRows).toHaveLength(1);
+    expect(obs.recentRows[0]).toMatchObject({
+      observedAt: obs.observedAt,
+      windSpeedMs: 9,
+      waveHeightM: null,
+    });
+  });
+
+  it('returns every row when the file holds fewer than requested', () => {
+    const obs = svc.parseRealtimeText(file(LIVE_46042.slice(0, 2)), '46042', 24);
+
+    expect(obs.recentRows.map((r) => r.observedAt)).toEqual([isoAt(0), isoAt(10)]);
+    expect(obs.hasOlderRows).toBe(false);
+  });
+
+  it.each([
+    ['older timestamped rows remain', LIVE_46042, 3, true],
+    ['the file holds exactly the rows requested', LIVE_46042, 4, false],
+    ['the default single row of a longer file', LIVE_46042, 1, true],
+    [
+      'only malformed rows follow the last one',
+      [...LIVE_46042, makeRow('2026 12 MM 04 30')],
+      4,
+      false,
+    ],
+  ] as const)('reports whether older rows exist when %s', (_, rows, count, expected) => {
+    const obs = svc.parseRealtimeText(file([...rows]), '46042', count);
+
+    expect(obs.recentRows).toHaveLength(Math.min(count, 4));
+    expect(obs.hasOlderRows).toBe(expected);
+  });
+
+  it('skips a row whose time columns are malformed, as the newest-row parse does', () => {
+    const text = file([
+      makeRow('2026 12 MM 05 20'),
+      makeRow(timeAt(0)),
+      makeRow('2026 12 05 25 00'),
+      makeRow(timeAt(10)),
+      makeRow('MM 12 05 04 55'),
+      makeRow(timeAt(20)),
+    ]);
+    const obs = svc.parseRealtimeText(text, 'SKIP67', 3);
+
+    // A skipped row neither appears nor counts toward the requested three.
+    expect(obs.observedAt).toBe(isoAt(0));
+    expect(obs.recentRows.map((r) => r.observedAt)).toEqual([isoAt(0), isoAt(10), isoAt(20)]);
+  });
+
+  it('reads rows past the 90-minute look-back window, where the observation stops', () => {
+    // Hourly partner-station cadence: four rows span three hours.
+    const text = file([
+      makeRow(timeAt(0), NO_WAVES),
+      makeRow(timeAt(60), NO_WAVES),
+      makeRow(timeAt(120), { WVHT: '1.8', DPD: '11', APD: '7.2', MWD: '290' }),
+      makeRow(timeAt(180), NO_WAVES),
+    ]);
+    const obs = svc.parseRealtimeText(text, '46206', 4);
+
+    expect(obs.recentRows.map((r) => r.observedAt)).toEqual([
+      isoAt(0),
+      isoAt(60),
+      isoAt(120),
+      isoAt(180),
+    ]);
+    // The 120-minute wave sample is outside the window, so the observation carries none.
+    expect(obs.waveHeightM).toBeNull();
+    expect(obs.wavesObservedAt).toBeNull();
+    expect(obs.recentRows[2]).toMatchObject({ waveHeightM: 1.8, meanWaveDirectionDeg: 290 });
+  });
+
+  it('keeps a timestamped row that reported nothing, as nulls', () => {
+    const text = file([makeRow(timeAt(0)), makeRow(timeAt(10), ALL_MM), makeRow(timeAt(20))]);
+    const obs = svc.parseRealtimeText(text, 'GAP67', 3);
+
+    expect(obs.recentRows[1]).toEqual({ ...NULL_SENSORS, observedAt: isoAt(10) });
+    expect(obs.recentRows[2]!.windSpeedMs).toBe(5);
+  });
+
+  it("reads a short row's absent trailing columns as null", () => {
+    const text = file([makeRow(timeAt(0)), `${timeAt(10)} 270 4.5`]);
+    const obs = svc.parseRealtimeText(text, 'SHORT67', 2);
+
+    expect(obs.recentRows[1]).toEqual({
+      ...NULL_SENSORS,
+      observedAt: isoAt(10),
+      windDirectionDeg: 270,
+      windSpeedMs: 4.5,
+    });
+  });
+
+  it('raises no_sensor_data at any row count when no row inside the window carries a reading', () => {
+    // The full row 2 hours back would be a returned row, but it does not rescue the observation.
+    const text = file([
+      makeRow(timeAt(0), ALL_MM),
+      makeRow(timeAt(10), ALL_MM),
+      makeRow(timeAt(120)),
+    ]);
+
+    let thrown: unknown;
+    try {
+      svc.parseRealtimeText(text, 'OFFLINE67', 24);
+    } catch (err) {
+      thrown = err;
+    }
+    expect((thrown as { code?: number }).code).toBe(JsonRpcErrorCode.NotFound);
+    expect((thrown as { data?: { reason?: string } }).data?.reason).toBe('no_sensor_data');
+  });
+});
+
 describe('NdbcService.parseActiveStationsXml', () => {
   let svc: NdbcService;
 

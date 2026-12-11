@@ -108,35 +108,76 @@ export interface NdbcStaleGroup {
 }
 
 /**
- * Parsed NDBC realtime observation.
- * Sensor fields are null when no row inside the look-back window reported a value — either
- * the buoy wrote `MM` on the row its column block was resolved from, or the sensor is absent
- * from the file entirely. Each column block NDBC writes on its own processing cycle resolves
- * from the most recent row inside that window carrying it, so a value can be older than
- * `observedAt`; the wave block reports its own age as `wavesObservedAt`, and every block that
- * resolved from an older row — wave included — is listed in `staleGroups`.
+ * The sensor values a realtime2 row carries, each null when it was not reported — the row
+ * holds `MM` for it, or the file has no such column. The `PTDY` column is not among them.
  */
-export interface NdbcObservation {
-  /** Air temperature °C — null if no value inside the look-back window */
+export interface NdbcSensorValues {
+  /** Air temperature °C (ATMP). */
   airTempC: number | null;
-  /** Average period seconds — null if no value on the resolved wave row */
+  /** Average wave period seconds (APD). */
   averagePeriodSec: number | null;
-  /** Dew point temperature °C — null if no value inside the look-back window */
+  /** Dew point temperature °C (DEWP). */
   dewPointC: number | null;
-  /** Dominant period seconds — null if no value on the resolved wave row */
+  /** Dominant wave period seconds (DPD). */
   dominantPeriodSec: number | null;
-  /** Wind gust m/s — null if no value inside the look-back window */
+  /** Wind gust m/s (GST). */
   gustSpeedMs: number | null;
-  /** Mean wave direction degrees true — null if no value on the resolved wave row */
+  /** Mean wave direction degrees true (MWD). */
   meanWaveDirectionDeg: number | null;
+  /** Atmospheric pressure hPa (PRES). */
+  pressureHpa: number | null;
+  /** Tide feet (TIDE) — NDBC writes it in feet whatever the other columns' units. */
+  tideFt: number | null;
+  /** Visibility nautical miles (VIS) — NDBC writes it in nautical miles whatever the others use. */
+  visibilityNmi: number | null;
+  /** Sea surface temperature °C (WTMP). */
+  waterTempC: number | null;
+  /** Significant wave height m (WVHT). */
+  waveHeightM: number | null;
+  /** Wind direction degrees true (WDIR). */
+  windDirectionDeg: number | null;
+  /** Wind speed m/s (WSPD). */
+  windSpeedMs: number | null;
+}
+
+/**
+ * One realtime2 data row as the file holds it: its own timestamp and its own sensor values,
+ * null wherever that row wrote `MM`. Nothing is resolved from another row.
+ */
+export interface NdbcObservationRow extends NdbcSensorValues {
+  /** ISO 8601 UTC timestamp of the row. Always a valid instant: a malformed row is skipped. */
+  observedAt: string;
+}
+
+/**
+ * Parsed NDBC realtime observation.
+ * Sensor values are null when no row inside the look-back window reported one — either the
+ * buoy wrote `MM` on the row its column block was resolved from, or the sensor is absent from
+ * the file entirely. Each column block NDBC writes on its own processing cycle resolves from
+ * the most recent row inside that window carrying it, and every field of the block is read
+ * from that one row, so a value can be older than `observedAt`; the wave block reports its own
+ * age as `wavesObservedAt`, and every block that resolved from an older row — wave included —
+ * is listed in `staleGroups`.
+ */
+export interface NdbcObservation extends NdbcSensorValues {
+  /**
+   * True when the file holds a timestamped row older than the last of `recentRows` — the row
+   * count bounded the list, not the file. False when `recentRows` is every timestamped row.
+   */
+  hasOlderRows: boolean;
   /**
    * ISO 8601 UTC timestamp of the newest data row. Always a valid instant: a row whose five
    * upstream time columns are malformed is skipped, and the parse fails outright rather than
    * emitting a fabricated current time or an unparseable string.
    */
   observedAt: string;
-  /** Atmospheric pressure hPa — null if no value inside the look-back window */
-  pressureHpa: number | null;
+  /**
+   * The newest timestamped rows of the file, newest first, up to the row count the parse was
+   * asked for — fewer when the file holds fewer. The first is the row `observedAt` names. Each
+   * carries only its own values, so a block the observation resolved from an earlier row is
+   * null on any row that wrote it as `MM`.
+   */
+  recentRows: NdbcObservationRow[];
   /**
    * Every column block whose values were read from a row older than `observedAt`, with that
    * row's timestamp. Empty when every block resolved from the newest row. The wave block
@@ -144,27 +185,9 @@ export interface NdbcObservation {
    */
   staleGroups: NdbcStaleGroup[];
   /**
-   * Tide in feet — null if not reported.
-   * NOTE: NDBC TIDE is always in feet regardless of other unit preferences.
-   */
-  tideFt: number | null;
-  /**
-   * Visibility in nautical miles — null if not reported.
-   * NOTE: NDBC VIS is always in nautical miles regardless of other unit preferences.
-   */
-  visibilityNmi: number | null;
-  /** Sea surface temperature °C — null if no value inside the look-back window */
-  waterTempC: number | null;
-  /** Significant wave height m — null if no wave sample inside the look-back window */
-  waveHeightM: number | null;
-  /**
    * ISO 8601 UTC timestamp of the row the wave block was resolved from — can be older than
    * `observedAt`, since NDBC writes waves on a slower cycle than met rows. Null when no wave
    * sample exists inside the look-back window.
    */
   wavesObservedAt: string | null;
-  /** Wind direction degrees true — null if no value inside the look-back window */
-  windDirectionDeg: number | null;
-  /** Wind speed m/s — null if no value inside the look-back window */
-  windSpeedMs: number | null;
 }

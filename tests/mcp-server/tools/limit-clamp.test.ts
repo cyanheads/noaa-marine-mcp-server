@@ -36,6 +36,7 @@ describe('COUNT_LIMITS', () => {
     const { COUNT_LIMITS } = await load();
     expect(COUNT_LIMITS).toEqual({
       noaa_marine_find_stations: { default: 20, cap: 200 },
+      noaa_marine_get_conditions: { default: 1, cap: 24 },
       noaa_marine_get_currents: { default: 50, cap: 1000 },
       noaa_marine_get_monthly_means: { default: 24, cap: 1000 },
       noaa_marine_get_tide_predictions: { default: 50, cap: 1000 },

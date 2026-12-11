@@ -11,8 +11,10 @@ import type {
   NdbcCurrentBin,
   NdbcCurrentProfile,
   NdbcObservation,
+  NdbcObservationRow,
   NdbcOceanObservation,
   NdbcOceanReading,
+  NdbcSensorValues,
   NdbcStaleGroup,
   NdbcStation,
 } from './types.js';
@@ -171,6 +173,31 @@ const COLUMN_GROUPS = {
   wind: ['WDIR', 'WSPD', 'GST'],
 } as const satisfies Record<NdbcColumnGroup, readonly string[]>;
 
+/**
+ * The reported sensor values, each read through `read` from its column and the block that
+ * column belongs to. The one column-to-field mapping, shared by the windowed observation (which
+ * reads each block's resolved row) and the raw rows (which read every column off one row).
+ */
+function sensorValues(
+  read: (group: NdbcColumnGroup, column: string) => number | null,
+): NdbcSensorValues {
+  return {
+    windDirectionDeg: read('wind', 'WDIR'),
+    windSpeedMs: read('wind', 'WSPD'),
+    gustSpeedMs: read('wind', 'GST'),
+    waveHeightM: read('wave', 'WVHT'),
+    dominantPeriodSec: read('wave', 'DPD'),
+    averagePeriodSec: read('wave', 'APD'),
+    meanWaveDirectionDeg: read('wave', 'MWD'),
+    pressureHpa: read('atmosphere', 'PRES'),
+    airTempC: read('atmosphere', 'ATMP'),
+    waterTempC: read('water', 'WTMP'),
+    dewPointC: read('atmosphere', 'DEWP'),
+    visibilityNmi: read('visibility', 'VIS'),
+    tideFt: read('tide', 'TIDE'),
+  };
+}
+
 export class NdbcService {
   private stationCache: StationCache | null = null;
 
@@ -219,8 +246,15 @@ export class NdbcService {
     await this.getActiveStations(ctx);
   }
 
-  /** Fetch the most recent observation for a buoy from the realtime2 text feed. */
-  async fetchObservation(stationId: string, ctx: Context): Promise<NdbcObservation> {
+  /**
+   * Fetch the most recent observation for a buoy from the realtime2 text feed, carrying up to
+   * `rowCount` of the file's newest rows as `recentRows` — read from the same download.
+   */
+  async fetchObservation(
+    stationId: string,
+    ctx: Context,
+    rowCount: number,
+  ): Promise<NdbcObservation> {
     return await withRetry(
       async () => {
         const url = REALTIME_URL(stationId);
@@ -233,7 +267,7 @@ export class NdbcService {
           throw serviceUnavailable('NDBC realtime endpoint returned HTML — likely rate-limited.');
         }
 
-        return this.parseRealtimeText(text, stationId);
+        return this.parseRealtimeText(text, stationId, rowCount);
       },
       {
         operation: `NdbcService.fetchObservation(${stationId})`,
@@ -526,8 +560,13 @@ export class NdbcService {
    * `observedAt`, and every block that resolved from an older row is listed in `staleGroups`.
    * The scan is reverse-chronological and stops at the first row past the window, so a
    * multi-thousand-row file is never walked end to end.
+   *
+   * `recentRows` holds the newest `rowCount` timestamped rows from the newest one down, each
+   * read off its own row alone and unbounded by the window. A row whose time columns are
+   * malformed is skipped there exactly as the newest-row search skips it, and the walk stops at
+   * the first timestamped row past `rowCount`, which sets `hasOlderRows`.
    */
-  parseRealtimeText(text: string, stationId: string): NdbcObservation {
+  parseRealtimeText(text: string, stationId: string, rowCount = 1): NdbcObservation {
     const lines = text
       .split('\n')
       .map((l) => l.trim())
@@ -562,6 +601,12 @@ export class NdbcService {
     };
     const column = (values: string[], col: string): string | null =>
       cell(values, columns.indexOf(col));
+    const numberAt = (values: string[], col: string): number | null => {
+      const raw = column(values, col);
+      if (raw === null) return null;
+      const n = Number.parseFloat(raw);
+      return Number.isNaN(n) ? null : n;
+    };
     const rowTimeOf = (values: string[]): NdbcRowTime | null =>
       parseRowTime(
         column(values, 'YY'),
@@ -571,18 +616,19 @@ export class NdbcService {
         cell(values, minuteIdx),
       );
 
-    // Rows are reverse-chronological. The newest row whose time columns form a real date
-    // anchors the observation; rows above it are malformed upstream and are skipped rather
-    // than timestamped with the current time.
-    let newest: { index: number; time: NdbcRowTime; values: string[] } | undefined;
-    for (const [index, line] of dataLines.entries()) {
-      const values = line.split(/\s+/);
-      const time = rowTimeOf(values);
-      if (time) {
-        newest = { index, time, values };
-        break;
+    // Rows are reverse-chronological. A row whose time columns do not form a real date is
+    // skipped rather than timestamped with the current time — never fatal and never a stop,
+    // since ending a walk on one would hide every older row behind it.
+    function* timestampedRows(from: number) {
+      for (const [offset, line] of dataLines.slice(from).entries()) {
+        const values = line.split(/\s+/);
+        const time = rowTimeOf(values);
+        if (time) yield { index: from + offset, time, values };
       }
     }
+
+    // The newest row with a real date anchors the observation.
+    const newest = timestampedRows(0).next().value;
     if (!newest) {
       throw serviceUnavailable(
         `NDBC realtime file for ${stationId} carries no row with a valid observation timestamp — every row's time columns are malformed upstream.`,
@@ -594,15 +640,8 @@ export class NdbcService {
     const resolved = new Map<NdbcColumnGroup, { time: NdbcRowTime; values: string[] }>();
     const pending = new Set(Object.keys(COLUMN_GROUPS) as NdbcColumnGroup[]);
 
-    for (const [index, line] of dataLines.entries()) {
-      if (index < newest.index) continue;
-      if (pending.size === 0) break;
-      const values = index === newest.index ? newest.values : line.split(/\s+/);
-      const time = index === newest.index ? newest.time : rowTimeOf(values);
-      // A malformed row is skipped, never fatal and never a stop — ending the scan on one
-      // would hide every older row behind it.
-      if (!time) continue;
-      if (time.epochMs < windowStart) break;
+    for (const { time, values } of timestampedRows(newest.index)) {
+      if (pending.size === 0 || time.epochMs < windowStart) break;
       for (const group of [...pending]) {
         if (COLUMN_GROUPS[group].some((col) => column(values, col) !== null)) {
           resolved.set(group, { time, values });
@@ -618,48 +657,25 @@ export class NdbcService {
       .map(([group, row]) => ({ group, observedAt: row.time.iso }))
       .sort((a, b) => a.group.localeCompare(b.group));
 
-    const toNum = (group: NdbcColumnGroup, col: string): number | null => {
+    const sensors = sensorValues((group, col) => {
       const row = resolved.get(group);
-      if (!row) return null;
-      const raw = column(row.values, col);
-      if (raw === null) return null;
-      const n = Number.parseFloat(raw);
-      return Number.isNaN(n) ? null : n;
-    };
-
-    const observation: NdbcObservation = {
-      observedAt: newest.time.iso,
-      staleGroups,
-      wavesObservedAt: resolved.get('wave')?.time.iso ?? null,
-      windDirectionDeg: toNum('wind', 'WDIR'),
-      windSpeedMs: toNum('wind', 'WSPD'),
-      gustSpeedMs: toNum('wind', 'GST'),
-      waveHeightM: toNum('wave', 'WVHT'),
-      dominantPeriodSec: toNum('wave', 'DPD'),
-      averagePeriodSec: toNum('wave', 'APD'),
-      meanWaveDirectionDeg: toNum('wave', 'MWD'),
-      pressureHpa: toNum('atmosphere', 'PRES'),
-      airTempC: toNum('atmosphere', 'ATMP'),
-      waterTempC: toNum('water', 'WTMP'),
-      dewPointC: toNum('atmosphere', 'DEWP'),
-      visibilityNmi: toNum('visibility', 'VIS'),
-      tideFt: toNum('tide', 'TIDE'),
-    };
+      return row ? numberAt(row.values, col) : null;
+    });
 
     // The all-missing check spans the same window the values were resolved over, so a buoy
     // that reported ten minutes ago is not reported offline because its newest row is bare.
     const allMissing = [
-      observation.windDirectionDeg,
-      observation.windSpeedMs,
-      observation.gustSpeedMs,
-      observation.waveHeightM,
-      observation.dominantPeriodSec,
-      observation.averagePeriodSec,
-      observation.meanWaveDirectionDeg,
-      observation.pressureHpa,
-      observation.airTempC,
-      observation.waterTempC,
-      observation.dewPointC,
+      sensors.windDirectionDeg,
+      sensors.windSpeedMs,
+      sensors.gustSpeedMs,
+      sensors.waveHeightM,
+      sensors.dominantPeriodSec,
+      sensors.averagePeriodSec,
+      sensors.meanWaveDirectionDeg,
+      sensors.pressureHpa,
+      sensors.airTempC,
+      sensors.waterTempC,
+      sensors.dewPointC,
     ].every((v) => v === null);
     if (allMissing) {
       throw notFound(
@@ -668,7 +684,28 @@ export class NdbcService {
       );
     }
 
-    return observation;
+    // The walk ends at the first timestamped row past `rowCount`, which only says one exists.
+    const recentRows: NdbcObservationRow[] = [];
+    let hasOlderRows = false;
+    for (const { time, values } of timestampedRows(newest.index)) {
+      if (recentRows.length === rowCount) {
+        hasOlderRows = true;
+        break;
+      }
+      recentRows.push({
+        observedAt: time.iso,
+        ...sensorValues((_, col) => numberAt(values, col)),
+      });
+    }
+
+    return {
+      observedAt: newest.time.iso,
+      hasOlderRows,
+      recentRows,
+      staleGroups,
+      wavesObservedAt: resolved.get('wave')?.time.iso ?? null,
+      ...sensors,
+    };
   }
 }
 

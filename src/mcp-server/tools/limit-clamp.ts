@@ -12,10 +12,12 @@ import { getServerConfig } from '@/config/server-config.js';
 /**
  * Default and per-call cap of each tool's `limit`. A series cap of 1,000 rows keeps the widest
  * page (monthly means) near half a megabyte across both surfaces; the station cap keeps a
- * `find_stations` page near 120 KB.
+ * `find_stations` page near 120 KB. The conditions cap of 24 rows spans 138 minutes at a
+ * 6-minute station, 230 at a 10-minute one, and 23 hours at an hourly one.
  */
 export const COUNT_LIMITS = {
   noaa_marine_find_stations: { default: 20, cap: 200 },
+  noaa_marine_get_conditions: { default: 1, cap: 24 },
   noaa_marine_get_currents: { default: 50, cap: 1000 },
   noaa_marine_get_monthly_means: { default: 24, cap: 1000 },
   noaa_marine_get_tide_predictions: { default: 50, cap: 1000 },
