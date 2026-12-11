@@ -1,0 +1,467 @@
+{
+  "count": 5,
+  "SeaLvlTrends": [
+    {
+      "stationId": "1611400",
+      "stationName": "Nawiliwili",
+      "affil": "US",
+      "annotation": null,
+      "trendUnits": "inches/decade",
+      "seasonalUnits": "inches",
+      "seasonalAverage": 0.98,
+      "latitude": 21.9544,
+      "longitude": -159.3561,
+      "trendType": "SINGLE",
+      "autoregressive": 0.66,
+      "autoregressiveError": 0.03,
+      "trend": 0.75,
+      "trendError": 0.07,
+      "y2000_offset": 0.0,
+      "startDate": "01/15/1955",
+      "endDate": "12/15/2025",
+      "trend0": null,
+      "trendError0": null,
+      "y2000_offset0": null,
+      "startDate0": null,
+      "endDate0": null,
+      "monthlyMeans": "https://api.tidesandcurrents.noaa.gov/dpapi/prod/webapi/product/sealvltrends.json?station=1611400&details=monthlymeans&units=english&trendType=SINGLE",
+      "numberEvents": 0,
+      "events": [],
+      "seasonalCycleMonth": [
+        {
+          "month": 1,
+          "seasonalVar": -0.02,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 2,
+          "seasonalVar": -0.09,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 3,
+          "seasonalVar": -0.13,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 4,
+          "seasonalVar": -0.14,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 5,
+          "seasonalVar": -0.14,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 6,
+          "seasonalVar": -0.09,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 7,
+          "seasonalVar": 0.04,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 8,
+          "seasonalVar": 0.11,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 9,
+          "seasonalVar": 0.19,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 10,
+          "seasonalVar": 0.17,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 11,
+          "seasonalVar": 0.08,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 12,
+          "seasonalVar": 0.02,
+          "seasonalErr": 0.02
+        }
+      ]
+    },
+    {
+      "stationId": "1630000",
+      "stationName": "Apra Harbor, Guam",
+      "affil": "US",
+      "annotation": null,
+      "trendUnits": "inches/decade",
+      "seasonalUnits": "inches",
+      "seasonalAverage": 1.81,
+      "latitude": 13.44339,
+      "longitude": 144.656361,
+      "trendType": "SINGLE",
+      "autoregressive": 0.87,
+      "autoregressiveError": 0.02,
+      "trend": 2.12,
+      "trendError": 0.58,
+      "y2000_offset": 0.0,
+      "startDate": "09/08/1993",
+      "endDate": "12/15/2025",
+      "trend0": -0.22,
+      "trendError0": 0.36,
+      "y2000_offset0": -0.03,
+      "startDate0": "01/15/1948",
+      "endDate0": "08/08/1993",
+      "monthlyMeans": "https://api.tidesandcurrents.noaa.gov/dpapi/prod/webapi/product/sealvltrends.json?station=1630000&details=monthlymeans&units=english&trendType=SINGLE",
+      "numberEvents": 1,
+      "events": [
+        {
+          "eventType": "Earthquake",
+          "startDate": "08/08/1993",
+          "endDate": null
+        }
+      ],
+      "seasonalCycleMonth": [
+        {
+          "month": 1,
+          "seasonalVar": -0.21,
+          "seasonalErr": 0.07
+        },
+        {
+          "month": 2,
+          "seasonalVar": -0.1,
+          "seasonalErr": 0.07
+        },
+        {
+          "month": 3,
+          "seasonalVar": -0.01,
+          "seasonalErr": 0.07
+        },
+        {
+          "month": 4,
+          "seasonalVar": 0.06,
+          "seasonalErr": 0.07
+        },
+        {
+          "month": 5,
+          "seasonalVar": 0.1,
+          "seasonalErr": 0.07
+        },
+        {
+          "month": 6,
+          "seasonalVar": 0.17,
+          "seasonalErr": 0.07
+        },
+        {
+          "month": 7,
+          "seasonalVar": 0.22,
+          "seasonalErr": 0.07
+        },
+        {
+          "month": 8,
+          "seasonalVar": 0.17,
+          "seasonalErr": 0.07
+        },
+        {
+          "month": 9,
+          "seasonalVar": 0.07,
+          "seasonalErr": 0.07
+        },
+        {
+          "month": 10,
+          "seasonalVar": -0.07,
+          "seasonalErr": 0.07
+        },
+        {
+          "month": 11,
+          "seasonalVar": -0.17,
+          "seasonalErr": 0.07
+        },
+        {
+          "month": 12,
+          "seasonalVar": -0.23,
+          "seasonalErr": 0.07
+        }
+      ]
+    },
+    {
+      "stationId": "8516945",
+      "stationName": "Kings Point",
+      "affil": "US",
+      "annotation": "Combined with station 8516990 from 08/15/1931 to 10/15/1998 with an adjustment of 2.365 m.",
+      "trendUnits": "inches/decade",
+      "seasonalUnits": "inches",
+      "seasonalAverage": 1.46,
+      "latitude": 40.810299,
+      "longitude": -73.7649,
+      "trendType": "SINGLE",
+      "autoregressive": 0.38,
+      "autoregressiveError": 0.03,
+      "trend": 1.08,
+      "trendError": 0.04,
+      "y2000_offset": 0.0,
+      "startDate": "08/15/1931",
+      "endDate": "12/15/2025",
+      "trend0": null,
+      "trendError0": null,
+      "y2000_offset0": null,
+      "startDate0": null,
+      "endDate0": null,
+      "monthlyMeans": "https://api.tidesandcurrents.noaa.gov/dpapi/prod/webapi/product/sealvltrends.json?station=8516945&details=monthlymeans&units=english&trendType=SINGLE",
+      "numberEvents": 0,
+      "events": [],
+      "seasonalCycleMonth": [
+        {
+          "month": 1,
+          "seasonalVar": -0.28,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 2,
+          "seasonalVar": -0.28,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 3,
+          "seasonalVar": -0.14,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 4,
+          "seasonalVar": -0.01,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 5,
+          "seasonalVar": 0.07,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 6,
+          "seasonalVar": 0.14,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 7,
+          "seasonalVar": 0.13,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 8,
+          "seasonalVar": 0.18,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 9,
+          "seasonalVar": 0.23,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 10,
+          "seasonalVar": 0.18,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 11,
+          "seasonalVar": 0.0,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 12,
+          "seasonalVar": -0.21,
+          "seasonalErr": 0.02
+        }
+      ]
+    },
+    {
+      "stationId": "9414290",
+      "stationName": "San Francisco",
+      "affil": "US",
+      "annotation": "Possible datum shift",
+      "trendUnits": "inches/decade",
+      "seasonalUnits": "inches",
+      "seasonalAverage": 0.24,
+      "latitude": 37.806306,
+      "longitude": -122.465889,
+      "trendType": "SINGLE",
+      "autoregressive": 0.65,
+      "autoregressiveError": 0.02,
+      "trend": 0.78,
+      "trendError": 0.03,
+      "y2000_offset": 0.0,
+      "startDate": "09/01/1897",
+      "endDate": "12/15/2025",
+      "trend0": 0.81,
+      "trendError0": 0.17,
+      "y2000_offset0": 0.03,
+      "startDate0": "07/15/1854",
+      "endDate0": "08/01/1897",
+      "monthlyMeans": "https://api.tidesandcurrents.noaa.gov/dpapi/prod/webapi/product/sealvltrends.json?station=9414290&details=monthlymeans&units=english&trendType=SINGLE",
+      "numberEvents": 2,
+      "events": [
+        {
+          "eventType": "Earthquake",
+          "startDate": "04/18/1906",
+          "endDate": null
+        },
+        {
+          "eventType": "Datum Shift",
+          "startDate": "08/01/1897",
+          "endDate": null
+        }
+      ],
+      "seasonalCycleMonth": [
+        {
+          "month": 1,
+          "seasonalVar": 0.08,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 2,
+          "seasonalVar": 0.06,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 3,
+          "seasonalVar": -0.07,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 4,
+          "seasonalVar": -0.2,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 5,
+          "seasonalVar": -0.16,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 6,
+          "seasonalVar": -0.07,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 7,
+          "seasonalVar": 0.05,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 8,
+          "seasonalVar": 0.09,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 9,
+          "seasonalVar": 0.13,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 10,
+          "seasonalVar": 0.06,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 11,
+          "seasonalVar": -0.01,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 12,
+          "seasonalVar": 0.05,
+          "seasonalErr": 0.02
+        }
+      ]
+    },
+    {
+      "stationId": "9447130",
+      "stationName": "Seattle",
+      "affil": "US",
+      "annotation": null,
+      "trendUnits": "inches/decade",
+      "seasonalUnits": "inches",
+      "seasonalAverage": 0.47,
+      "latitude": 47.602639,
+      "longitude": -122.339306,
+      "trendType": "SINGLE",
+      "autoregressive": 0.39,
+      "autoregressiveError": 0.02,
+      "trend": 0.82,
+      "trendError": 0.03,
+      "y2000_offset": 0.0,
+      "startDate": "01/15/1899",
+      "endDate": "12/15/2025",
+      "trend0": null,
+      "trendError0": null,
+      "y2000_offset0": null,
+      "startDate0": null,
+      "endDate0": null,
+      "monthlyMeans": "https://api.tidesandcurrents.noaa.gov/dpapi/prod/webapi/product/sealvltrends.json?station=9447130&details=monthlymeans&units=english&trendType=SINGLE",
+      "numberEvents": 0,
+      "events": [],
+      "seasonalCycleMonth": [
+        {
+          "month": 1,
+          "seasonalVar": 0.31,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 2,
+          "seasonalVar": 0.22,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 3,
+          "seasonalVar": 0.08,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 4,
+          "seasonalVar": -0.12,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 5,
+          "seasonalVar": -0.18,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 6,
+          "seasonalVar": -0.17,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 7,
+          "seasonalVar": -0.17,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 8,
+          "seasonalVar": -0.16,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 9,
+          "seasonalVar": -0.15,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 10,
+          "seasonalVar": -0.09,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 11,
+          "seasonalVar": 0.13,
+          "seasonalErr": 0.02
+        },
+        {
+          "month": 12,
+          "seasonalVar": 0.29,
+          "seasonalErr": 0.02
+        }
+      ]
+    }
+  ]
+}

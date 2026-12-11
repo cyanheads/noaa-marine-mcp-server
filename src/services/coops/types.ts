@@ -16,7 +16,7 @@ export interface CoopsStation {
   /** CO-OPS depth-reference code as published: `B`, `S`, or `U`. `currentpredictions` rows only. */
   depthType?: string;
   /**
-   * True on a Great Lakes station. `waterlevels` rows only, where CO-OPS marks 52 of 302. These
+   * True on a Great Lakes station. `waterlevels` rows only, where CO-OPS marks 52 of 303 (2026-12-11). These
    * stations carry no tidal datum at all — `STND`, `IGLD`, and `LWD` are the planes that read
    * them — so the flag is what makes a datum rejection there recoverable without a second call.
    */

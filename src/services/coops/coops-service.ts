@@ -15,6 +15,15 @@ import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { fetchWithTimeout, withRetry } from '@cyanheads/mcp-ts-core/utils';
 import type { ServerConfig } from '@/config/server-config.js';
 import { validateCoopsDateRange } from './date-range.js';
+import {
+  readSeaLevelTrends,
+  SEA_LEVEL_TRENDS_BUDGET_MS,
+  SEA_LEVEL_TRENDS_URL,
+  type SeaLevelTrendLookup,
+  type SeaLevelTrendRead,
+  stationTrend,
+  type TrendUnitSystem,
+} from './sea-level-trend.js';
 import { type CoopsCatalogs, resolveStationStates, type StationState } from './station-state.js';
 import type {
   CoopsCurrent6MinRow,
@@ -253,6 +262,19 @@ function throttledError(err: unknown): McpError | undefined {
   );
 }
 
+/**
+ * The `failed` outcome of a best-effort side read, for an `upstream` failure — one about the
+ * answer CO-OPS gave. The caller's cancellation and anything else is rethrown.
+ */
+function failedRead(
+  err: unknown,
+  ctx: Context,
+  upstream: boolean,
+): { kind: 'failed'; throttled: boolean } {
+  if (ctx.signal.aborted || !upstream) throw err;
+  return { kind: 'failed', throttled: throttledError(err) !== undefined };
+}
+
 /** Whether a CO-OPS rejection is the throttle, for callers that fold it into their own failure. */
 export function isCoopsThrottled(err: unknown): boolean {
   return err instanceof McpError && err.data?.reason === THROTTLED_REASON;
@@ -278,6 +300,18 @@ function lookupDeadline(ctx: Context): AbortSignal {
 interface CacheEntry {
   fetchedAt: number;
   stations: CoopsStation[];
+}
+
+/**
+ * A sea-level trend read in flight, shared by every lookup that arrives while it runs. `waiters`
+ * counts the lookups still waiting on it; the last to cancel aborts the request through
+ * `controller`, so a read nobody waits for does not run on.
+ */
+interface TrendLoad {
+  controller: AbortController;
+  promise: Promise<SeaLevelTrendRead>;
+  settled: boolean;
+  waiters: number;
 }
 
 /**
@@ -354,6 +388,120 @@ export function retiredGaugeHint(station: CoopsStation | undefined): string {
       ? `, latitude ${station.lat}, longitude ${station.lng},`
       : '';
   return `Find a nearby active gauge with noaa_marine_find_stations${coordinates} and types=["water_level"].`;
+}
+
+// --- Station flood levels ---
+
+/**
+ * How long the flood-level read waits on CO-OPS. It runs after the observed series has already
+ * succeeded and only adds to that answer, so it gives up after a few seconds rather than hold it.
+ */
+const FLOOD_DATA_BUDGET_MS = 5_000;
+
+/** A level CO-OPS has not set for the station arrives as null. */
+const floodLevel = z.number().nullish();
+
+/** The flood levels a station record carries, under CO-OPS's names. */
+const floodLevelsRecord = z.object({
+  nos_minor: floodLevel,
+  nos_moderate: floodLevel,
+  nos_major: floodLevel,
+  nws_minor: floodLevel,
+  nws_moderate: floodLevel,
+  nws_major: floodLevel,
+  action: floodLevel,
+});
+
+/** One station's mdapi record, read with `expand=floodlevels,datums&units=metric`. */
+const stationFloodRecord = z.object({
+  stations: z.tuple([
+    z.object({
+      id: z.string(),
+      greatlakes: z.boolean(),
+      floodlevels: floodLevelsRecord.nullable(),
+      datums: z
+        .object({
+          units: z.literal('meters'),
+          datums: z.array(z.object({ name: z.string(), value: z.number().nullable() })).nullable(),
+        })
+        .nullable(),
+    }),
+  ]),
+});
+
+/** A flood level CO-OPS publishes: NOS high-tide-flooding thresholds, NWS flood categories. */
+export type FloodLevelKey = keyof z.infer<typeof floodLevelsRecord>;
+
+/** The flood levels in CO-OPS's order — NOS minor to major, NWS minor to major, then action. */
+export const FLOOD_LEVEL_KEYS: readonly FloodLevelKey[] = floodLevelsRecord.keyof().options;
+
+/** A station's flood levels and datum planes, in meters above its station datum (STND). */
+export interface StationFloodData {
+  /** Height of each plane in the station's datums list, by its list name; null values left out. */
+  datums: ReadonlyMap<string, number>;
+  /** The levels CO-OPS publishes for the station, or null when it publishes none. */
+  floodLevels: Readonly<Partial<Record<FloodLevelKey, number>>> | null;
+  greatLakes: boolean;
+}
+
+/**
+ * The flood-level read's outcome. `failed` is every way the read produced no usable record — a
+ * non-2xx, a timeout, a body that is not the station's record — with `throttled` set for the
+ * HTTP 403 CO-OPS sends while it throttles this address.
+ */
+export type StationFloodRead =
+  | { kind: 'read'; data: StationFloodData }
+  | { kind: 'failed'; throttled: boolean };
+
+/** Where a datum's zero sits in a station record. */
+type DatumPlane =
+  | { kind: 'listed'; name: string }
+  | { kind: 'station' }
+  | { kind: 'great_lakes_station' };
+
+/**
+ * Each water-level datum's place in a station record. CO-OPS states flood levels on the station
+ * datum (STND), and its datums list gives each plane's height above STND — three of them under
+ * names of its own. The list also carries entries that are not heights (HWI and LWI are lunitidal
+ * intervals in hours; DHQ, DLQ, GT, and MN are ranges), so a datum is read only through this
+ * table, never by matching its name in the list. STND is the levels' own zero, and a Great Lakes
+ * station's STND is IGLD.
+ */
+const FLOOD_DATUM_PLANES = {
+  MLLW: { kind: 'listed', name: 'MLLW' },
+  MHHW: { kind: 'listed', name: 'MHHW' },
+  MHW: { kind: 'listed', name: 'MHW' },
+  MTL: { kind: 'listed', name: 'MTL' },
+  MSL: { kind: 'listed', name: 'MSL' },
+  MLW: { kind: 'listed', name: 'MLW' },
+  NAVD: { kind: 'listed', name: 'NAVD88' },
+  LWD: { kind: 'listed', name: 'GL_LWD' },
+  CRD: { kind: 'listed', name: 'CRD_OFFSET' },
+  STND: { kind: 'station' },
+  IGLD: { kind: 'great_lakes_station' },
+} as const satisfies Record<string, DatumPlane>;
+
+/** A datum the water-level product accepts, as the data API spells it. */
+export type WaterLevelDatum = keyof typeof FLOOD_DATUM_PLANES;
+
+/**
+ * Height of `datum`'s zero above the station datum, in meters. Undefined when the record does not
+ * place it: a plane its datums list lacks or leaves null, or IGLD at a station that is not on the
+ * Great Lakes.
+ */
+export function datumZeroAboveStnd(
+  data: StationFloodData,
+  datum: WaterLevelDatum,
+): number | undefined {
+  const plane: DatumPlane = FLOOD_DATUM_PLANES[datum];
+  switch (plane.kind) {
+    case 'listed':
+      return data.datums.get(plane.name);
+    case 'station':
+      return 0;
+    case 'great_lakes_station':
+      return data.greatLakes ? 0 : undefined;
+  }
 }
 
 export class CoopsService {
@@ -488,6 +636,67 @@ export class CoopsService {
       if (ctx.signal.aborted) throw err;
     }
     return undefined;
+  }
+
+  /**
+   * Station ID → its parsed flood levels and datum planes, kept for the catalog lifetime. The
+   * caller reads only for a station whose observed series came back, so the map holds at most
+   * CO-OPS's water-level stations.
+   */
+  private readonly floodDataCache = new Map<
+    string,
+    { data: StationFloodData; fetchedAt: number }
+  >();
+
+  /**
+   * One station's flood levels and datum planes, from its mdapi record in meters. Best-effort: one
+   * request within {@link FLOOD_DATA_BUDGET_MS}, never retried, and a failure comes back as
+   * `failed` rather than thrown — the caller's cancellation, and any error that is not about the
+   * upstream answer, propagate. A record that reads is cached per station for the catalog
+   * lifetime, whether or not it publishes levels; a failure is not.
+   */
+  async readStationFloodData(stationId: string, ctx: Context): Promise<StationFloodRead> {
+    const cached = this.floodDataCache.get(stationId);
+    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+      return { kind: 'read', data: cached.data };
+    }
+
+    let body: unknown;
+    try {
+      const url = `${MDAPI_STATIONS}/${encodeURIComponent(stationId)}.json?expand=floodlevels,datums&units=metric&application=${encodeURIComponent(this.applicationId)}`;
+      const response = await fetchWithTimeout(url, FLOOD_DATA_BUDGET_MS, ctx, {
+        signal: ctx.signal,
+      });
+      body = JSON.parse(await response.text());
+    } catch (err) {
+      return failedRead(err, ctx, err instanceof McpError || err instanceof SyntaxError);
+    }
+
+    const parsed = stationFloodRecord.safeParse(body);
+    const station = parsed.success ? parsed.data.stations[0] : undefined;
+    if (station?.id !== stationId) {
+      ctx.log.warning('CO-OPS station record did not parse as the requested station', {
+        stationId,
+      });
+      return { kind: 'failed', throttled: false };
+    }
+
+    const floodLevels: Partial<Record<FloodLevelKey, number>> = {};
+    for (const key of FLOOD_LEVEL_KEYS) {
+      const level = station.floodlevels?.[key];
+      if (typeof level === 'number') floodLevels[key] = level;
+    }
+    const data: StationFloodData = {
+      datums: new Map(
+        (station.datums?.datums ?? []).flatMap(({ name, value }) =>
+          value === null ? [] : [[name, value] as const],
+        ),
+      ),
+      floodLevels: Object.keys(floodLevels).length > 0 ? floodLevels : null,
+      greatLakes: station.greatlakes,
+    };
+    this.floodDataCache.set(stationId, { data, fetchedAt: Date.now() });
+    return { kind: 'read', data };
   }
 
   /**
@@ -670,6 +879,110 @@ export class CoopsService {
         signal: ctx.signal,
       },
     ).catch((err: unknown) => this.rethrowClassified(err, params.datum));
+  }
+
+  // --- Sea-level trends ---
+
+  /** NOAA's trend list per unit system — complete answers only — for the catalog lifetime. */
+  private readonly trendCache = new Map<
+    TrendUnitSystem,
+    { fetchedAt: number; read: SeaLevelTrendRead }
+  >();
+  private readonly trendLoads = new Map<TrendUnitSystem, TrendLoad>();
+
+  /**
+   * NOAA's published sea-level trend for a station, best-effort: one request within
+   * {@link SEA_LEVEL_TRENDS_BUDGET_MS}, never retried, shared by concurrent lookups in the same
+   * unit system. Every failed read — a non-2xx, a timeout, a body that is not the list, an
+   * incomplete answer without a readable row for the station — comes back as `failed`, and only
+   * a complete answer is cached. The caller's cancellation, and any error that is not about the
+   * upstream answer, propagate.
+   */
+  async getSeaLevelTrend(
+    stationId: string,
+    units: TrendUnitSystem,
+    ctx: Context,
+  ): Promise<SeaLevelTrendLookup> {
+    const cached = this.trendCache.get(units);
+    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+      return stationTrend(cached.read, stationId);
+    }
+    let read: SeaLevelTrendRead;
+    try {
+      read = await this.awaitTrendLoad(units, ctx);
+    } catch (err) {
+      return failedRead(err, ctx, err instanceof McpError);
+    }
+    if (!read.complete) {
+      ctx.log.debug('NOAA sea-level trend answer was incomplete', {
+        units,
+        readableTrends: read.trends.size,
+      });
+    }
+    return stationTrend(read, stationId);
+  }
+
+  /**
+   * Joins the trend read in flight for `units`, or starts one. The caller's cancellation rejects
+   * this caller alone, with its own reason; the read is aborted only once no caller waits on it.
+   */
+  private async awaitTrendLoad(units: TrendUnitSystem, ctx: Context): Promise<SeaLevelTrendRead> {
+    const { signal } = ctx;
+    signal.throwIfAborted();
+    const load = this.trendLoads.get(units) ?? this.startTrendLoad(units, ctx);
+    const cancelled = Promise.withResolvers<never>();
+    const onAbort = () => cancelled.reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    load.waiters += 1;
+    try {
+      // The race leaves the shared read running for the others; the last caller out stops it.
+      return await Promise.race([load.promise, cancelled.promise]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      load.waiters -= 1;
+      if (load.waiters === 0 && !load.settled) {
+        load.controller.abort();
+        if (this.trendLoads.get(units) === load) this.trendLoads.delete(units);
+      }
+    }
+  }
+
+  /** Starts the trend read for `units`, logging under the context of the lookup that started it. */
+  private startTrendLoad(units: TrendUnitSystem, ctx: Context): TrendLoad {
+    const controller = new AbortController();
+    const load: TrendLoad = {
+      controller,
+      settled: false,
+      waiters: 0,
+      promise: this.readTrendList(units, controller.signal, ctx).finally(() => {
+        load.settled = true;
+        if (this.trendLoads.get(units) === load) this.trendLoads.delete(units);
+      }),
+    };
+    this.trendLoads.set(units, load);
+    return load;
+  }
+
+  private async readTrendList(
+    units: TrendUnitSystem,
+    signal: AbortSignal,
+    ctx: Context,
+  ): Promise<SeaLevelTrendRead> {
+    const params = new URLSearchParams(
+      units === 'metric'
+        ? { units: 'metric', application: this.applicationId }
+        : { application: this.applicationId },
+    );
+    const url = `${SEA_LEVEL_TRENDS_URL}?${params}`;
+    const response = await fetchWithTimeout(url, SEA_LEVEL_TRENDS_BUDGET_MS, ctx, { signal });
+    const text = await response.text();
+    this.detectHtmlError(text);
+    const read = readSeaLevelTrends(text);
+    if (read.complete) {
+      this.trendCache.set(units, { fetchedAt: Date.now(), read });
+      ctx.log.debug('NOAA sea-level trend list cached', { units, count: read.trends.size });
+    }
+    return read;
   }
 
   /**

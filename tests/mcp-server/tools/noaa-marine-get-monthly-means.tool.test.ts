@@ -6,11 +6,27 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createFetchMock,
+  createMockContext,
+  runToolContract,
+} from '@cyanheads/mcp-ts-core/testing';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { noaaMarineGetMonthlyMeans } from '@/mcp-server/tools/definitions/noaa-marine-get-monthly-means.tool.js';
 import { initCoopsService } from '@/services/coops/coops-service.js';
-import { type CoopsResponder, callsTo, installCoopsFake } from '../../support/coops-http.js';
+import {
+  type CoopsResponder,
+  callsTo,
+  coopsEndpoint,
+  installCoopsFake,
+} from '../../support/coops-http.js';
+import {
+  healthyTrends,
+  TRENDS_ENGLISH,
+  TRENDS_SINGLE,
+  trendList,
+  trendRow,
+} from '../../support/sea-level-trends.js';
 
 type Result = Awaited<ReturnType<typeof runToolContract>>;
 type ErrorEnvelope = { code: number; data?: Record<string, unknown>; message: string };
@@ -79,9 +95,17 @@ function coastalSeries(year: number, month: number, count: number): Record<strin
   });
 }
 
-/** CO-OPS answering `monthly_mean` with these rows. Any other request fails the test. */
-function monthlyCoops(rows: readonly Record<string, string>[], name = 'Seattle'): CoopsResponder {
+/**
+ * CO-OPS answering `monthly_mean` with these rows and the sea-level trend list with `trends`, by
+ * default NOAA's list as published. Any other request fails the test.
+ */
+function monthlyCoops(
+  rows: readonly Record<string, string>[],
+  name = 'Seattle',
+  trends: (url: URL) => Response = healthyTrends,
+): CoopsResponder {
   return (endpoint, url) => {
+    if (endpoint === 'trends') return trends(url);
     if (endpoint !== 'data' || url.searchParams.get('product') !== 'monthly_mean') {
       throw new Error(`Unexpected CO-OPS ${endpoint} request: ${url}`);
     }
@@ -275,6 +299,7 @@ describe('noaa_marine_get_monthly_means', () => {
         [
           '## Monthly Means — Seattle (9447130)',
           '**Datum:** MLLW · **Units:** english · **Range:** 20250301–20250331',
+          '**NOAA sea-level trend:** 0.82 ± 0.03 inches/decade, 1899-01-15 to 2025-12-15',
           '',
           '**Months** (1 records):',
           '2025-03: highest 12.512 ft · MHHW 9.012 ft · MHW 8.201 ft · MSL 6.643 ft · MTL 6.617 ft · MLW 5.033 ft · MLLW 2.349 ft · DTL 5.681 ft · GT 6.663 ft · MN 3.168 ft · DHQ 0.811 ft · DLQ 2.684 ft · HWI 4.52 h · LWI 10.83 h · lowest -1.918 ft · inferred 0',
@@ -596,6 +621,51 @@ describe('noaa_marine_get_monthly_means', () => {
       expect(callsTo(upstream, 'data')).toHaveLength(0);
     });
 
+    it.each(['start_date', 'startDate'])(
+      'reads %s as begin_date and sends CO-OPS that start',
+      async (alias) => {
+        const upstream = fake(monthlyCoops(coastalSeries(2025, 1, 3)));
+        const result = await runToolContract(noaaMarineGetMonthlyMeans, {
+          station_id: '9447130',
+          [alias]: '2025-01-01',
+          end_date: '2025-03-31',
+        } as never);
+
+        expect(result.isError).toBeFalsy();
+        expect((result.structuredContent as Structured).months).toHaveLength(3);
+        expect(callsTo(upstream, 'data')[0]?.searchParams.get('begin_date')).toBe('20250101');
+      },
+    );
+
+    it('rejects start_date beside begin_date, naming it as the alias it is', async () => {
+      const upstream = fake(monthlyCoops([coastalRow(2025, 1)]));
+      const result = await runToolContract(noaaMarineGetMonthlyMeans, {
+        station_id: '9447130',
+        begin_date: '2025-01-01',
+        start_date: '2025-01-02',
+        end_date: '2025-01-31',
+      } as never);
+      const sentence = 'start_date is an alias of begin_date; send one of them, not both.';
+
+      expect(result.isError).toBe(true);
+      expect(errorOf(result).code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(errorOf(result).data?.reason).toBe('invalid_arguments');
+      expect(hintOf(result)).toContain(sentence);
+      expect(textOf(result)).toContain(sentence);
+      expect(upstream.calls).toHaveLength(0);
+    });
+
+    it('still advertises begin_date alone, and required', () => {
+      const schema = z.toJSONSchema(noaaMarineGetMonthlyMeans.input, { io: 'input' }) as {
+        properties: Record<string, unknown>;
+        required: string[];
+      };
+
+      expect(schema.required).toContain('begin_date');
+      expect(schema.properties).not.toHaveProperty('start_date');
+      expect(schema.properties).not.toHaveProperty('startDate');
+    });
+
     it('accepts a span of exactly 73,000 days', async () => {
       const upstream = fake(monthlyCoops([coastalRow(2025, 11)]));
       // 1826-01-01 + 73,000 days = 2025-11-13.
@@ -848,6 +918,351 @@ describe('noaa_marine_get_monthly_means', () => {
         end_date: '19001231',
       });
       expectFailure(early, JsonRpcErrorCode.NotFound, 'no_data');
+    });
+  });
+
+  describe("NOAA's sea-level trend", () => {
+    const MARCH = { station_id: '9447130', begin_date: '20250301', end_date: '20250331' };
+    const TREND_FAILED =
+      "NOAA's sea-level trend list could not be read in full, so noaa_trend is omitted; the months are unaffected. Calling again retries the trend read.";
+    const TREND_THROTTLED =
+      "CO-OPS answered the read of NOAA's sea-level trend list with HTTP 403, which it returns while it throttles a burst of requests from one address, so noaa_trend is omitted; the months are unaffected. Wait a couple of minutes before calling again for the trend.";
+
+    /** A trend request that stays open until its signal aborts, then rejects as fetch does. */
+    const hangingTrends = (request: Request) =>
+      new Promise<Response>((_, reject) => {
+        request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+          once: true,
+        });
+      });
+
+    it("attaches NOAA's english trend on both surfaces, read once after the months", async () => {
+      const upstream = fake(monthlyCoops([coastalRow(2025, 3)]));
+      const result = await runToolContract(noaaMarineGetMonthlyMeans, MARCH);
+      const structured = result.structuredContent as Structured;
+
+      expect(structured.noaa_trend).toEqual({
+        trend: 0.82,
+        trend_error: 0.03,
+        trend_units: 'inches/decade',
+        start_date: '1899-01-15',
+        end_date: '2025-12-15',
+      });
+      expect(structured).not.toHaveProperty('notice');
+      expect(textOf(result)).toContain(
+        '**NOAA sea-level trend:** 0.82 ± 0.03 inches/decade, 1899-01-15 to 2025-12-15',
+      );
+      expect(upstream.calls.map((call) => coopsEndpoint(call.request.url))).toEqual([
+        'data',
+        'trends',
+      ]);
+      expect(callsTo(upstream, 'trends')[0]?.searchParams.has('units')).toBe(false);
+    });
+
+    it("attaches NOAA's metric figures under metric, read with units=metric", async () => {
+      const upstream = fake(monthlyCoops([coastalRow(2025, 3)]));
+      const result = await runToolContract(noaaMarineGetMonthlyMeans, {
+        ...MARCH,
+        units: 'metric',
+      });
+
+      expect((result.structuredContent as Structured).noaa_trend).toEqual({
+        trend: 2.09,
+        trend_error: 0.07,
+        trend_units: 'mm/yr',
+        start_date: '1899-01-15',
+        end_date: '2025-12-15',
+      });
+      expect(textOf(result)).toContain(
+        '**NOAA sea-level trend:** 2.09 ± 0.07 mm/yr, 1899-01-15 to 2025-12-15',
+      );
+      expect(callsTo(upstream, 'trends')[0]?.searchParams.get('units')).toBe('metric');
+    });
+
+    it.each([
+      ['english', -0.22, '-0.22 ± 0.36 inches/decade'],
+      ['metric', -0.56, '-0.56 ± 0.91 mm/yr'],
+    ] as const)(
+      'carries the segment before the split at 1630000 under %s',
+      async (units, trend, line) => {
+        fake(monthlyCoops([coastalRow(2025, 3)], 'Kodiak Island'));
+        const result = await runToolContract(noaaMarineGetMonthlyMeans, {
+          ...MARCH,
+          station_id: '1630000',
+          units,
+        });
+        const noaaTrend = (result.structuredContent as Structured).noaa_trend as Record<
+          string,
+          unknown
+        >;
+
+        expect(noaaTrend.prior_segment).toMatchObject({
+          trend,
+          start_date: '1948-01-15',
+          end_date: '1993-08-08',
+        });
+        expect(noaaTrend.start_date).toBe('1993-09-08');
+        expect(textOf(result)).toContain(`**Prior segment:** ${line}, 1948-01-15 to 1993-08-08`);
+      },
+    );
+
+    it("relays NOAA's annotation raw in structuredContent and escaped in content", async () => {
+      const annotated = {
+        ...trendRow(TRENDS_ENGLISH, '9447130'),
+        annotation: 'Datum *shift* [see] <b>',
+      };
+      fake(
+        monthlyCoops([coastalRow(2025, 3)], 'Seattle', () =>
+          Response.json(trendList([annotated, trendRow(TRENDS_ENGLISH, '1630000')])),
+        ),
+      );
+      const result = await runToolContract(noaaMarineGetMonthlyMeans, MARCH);
+
+      expect((result.structuredContent as Structured).noaa_trend).toMatchObject({
+        annotation: 'Datum *shift* [see] <b>',
+      });
+      expect(textOf(result)).toContain('**Trend annotation:** Datum \\*shift\\* \\[see\\] \\<b>');
+    });
+
+    it('renders only the trend fields NOAA published', () => {
+      const render = (noaa_trend: Record<string, unknown>) =>
+        noaaMarineGetMonthlyMeans
+          .format?.({
+            station_id: '9447130',
+            station_name: 'Seattle',
+            datum: 'MLLW',
+            units: 'english',
+            begin_date: '20250301',
+            end_date: '20250331',
+            months: [],
+            noaa_trend: noaa_trend as never,
+          })
+          .map((block) => (block.type === 'text' ? block.text : ''))
+          .join('\n') ?? '';
+
+      expect(render({ trend: 0.82, trend_units: 'inches/decade' })).toContain(
+        '**NOAA sea-level trend:** 0.82 inches/decade\n',
+      );
+      expect(
+        render({ trend: 0.82, trend_units: 'inches/decade', start_date: '1899-01-15' }),
+      ).toContain('**NOAA sea-level trend:** 0.82 inches/decade, from 1899-01-15\n');
+      expect(
+        render({
+          trend: 2.12,
+          trend_units: 'inches/decade',
+          end_date: '2025-12-15',
+          prior_segment: { trend: -0.22, end_date: '1993-08-08' },
+        }),
+      ).toContain(
+        '**NOAA sea-level trend:** 2.12 inches/decade, through 2025-12-15\n**Prior segment:** -0.22 inches/decade, through 1993-08-08\n',
+      );
+    });
+
+    it('returns the 11 months of 9448794 at STND in 1974 with no noaa_trend and the notice, on both surfaces', async () => {
+      // CO-OPS answers 1974-02 through the 1975-01 overrun month; NOAA lists no trend for 9448794.
+      fake(monthlyCoops(coastalSeries(1974, 2, 12), 'Anacortes'));
+      const result = await runToolContract(noaaMarineGetMonthlyMeans, {
+        station_id: '9448794',
+        begin_date: '19740101',
+        end_date: '19741231',
+        datum: 'STND',
+      });
+      const structured = result.structuredContent as Structured;
+      const notice =
+        'NOAA publishes no sea-level trend for station 9448794, so noaa_trend is omitted.';
+
+      expect(result.isError).toBeFalsy();
+      expect(structured.months).toHaveLength(11);
+      expect(structured).not.toHaveProperty('noaa_trend');
+      expect(structured.notice).toBe(notice);
+      const text = textOf(result);
+      expect(text).toContain(notice);
+      expect(text).not.toContain('NOAA sea-level trend:');
+    });
+
+    it("gives another station the failed-read notice when NOAA answers with one station's row, and caches nothing", async () => {
+      const upstream = fake(
+        monthlyCoops([coastalRow(2025, 3)], 'Seattle', () => Response.json(TRENDS_SINGLE)),
+      );
+      const seattle = await runToolContract(noaaMarineGetMonthlyMeans, MARCH);
+      const structured = seattle.structuredContent as Structured;
+
+      expect(structured.months).toHaveLength(1);
+      expect(structured).not.toHaveProperty('noaa_trend');
+      expect(structured.notice).toBe(TREND_FAILED);
+      expect(textOf(seattle)).toContain(TREND_FAILED);
+
+      const boston = await runToolContract(noaaMarineGetMonthlyMeans, {
+        ...MARCH,
+        station_id: '8516945',
+      });
+      expect((boston.structuredContent as Structured).noaa_trend).toMatchObject({
+        trend: 1.08,
+        trend_units: 'inches/decade',
+      });
+      expect(boston.structuredContent).not.toHaveProperty('notice');
+      expect(callsTo(upstream, 'trends')).toHaveLength(2);
+    });
+
+    it.each([
+      ['an HTTP 503', () => new Response('upstream down', { status: 503 }), TREND_FAILED],
+      ['an HTTP 404', () => new Response('not found', { status: 404 }), TREND_FAILED],
+      ['a body that is not JSON', () => new Response('<<not json>>'), TREND_FAILED],
+      [
+        'an HTTP 403',
+        () => new Response('{"message":"Forbidden"}', { status: 403 }),
+        TREND_THROTTLED,
+      ],
+    ])(
+      'returns the months with the notice when the trend read meets %s',
+      async (_label, respond, notice) => {
+        const upstream = fake(monthlyCoops(coastalSeries(2025, 1, 3), 'Seattle', respond));
+        const result = await runToolContract(noaaMarineGetMonthlyMeans, {
+          ...MARCH,
+          begin_date: '20250101',
+        });
+        const structured = result.structuredContent as Structured;
+
+        expect(result.isError).toBeFalsy();
+        expect(structured.months.map((m) => m.month)).toEqual([1, 2, 3]);
+        expect(structured).not.toHaveProperty('noaa_trend');
+        expect(structured.notice).toBe(notice);
+        expect(textOf(result)).toContain(notice);
+        expect(textOf(result)).not.toContain('NOAA sea-level trend:');
+        expect(callsTo(upstream, 'trends')).toHaveLength(1);
+      },
+    );
+
+    it('returns the months with the failed-read notice when the trend read has not answered in 5 seconds', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      vi.setSystemTime(TODAY);
+      const upstream = createFetchMock([
+        {
+          match: (request) => coopsEndpoint(request.url) === 'data',
+          respond: () =>
+            Response.json({ metadata: { name: 'Seattle' }, data: [coastalRow(2025, 3)] }),
+        },
+        { match: (request) => coopsEndpoint(request.url) === 'trends', respond: hangingTrends },
+      ]);
+      upstream.install();
+      onTestFinished(() => upstream.restore());
+
+      const pending = runToolContract(noaaMarineGetMonthlyMeans, MARCH);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pending;
+      const structured = result.structuredContent as Structured;
+
+      expect(structured.months).toHaveLength(1);
+      expect(structured).not.toHaveProperty('noaa_trend');
+      expect(structured.notice).toBe(TREND_FAILED);
+    });
+
+    it('lets a cancellation during the trend read propagate instead of returning the months with a notice', async () => {
+      const caller = new AbortController();
+      const trendRequests: Request[] = [];
+      const upstream = createFetchMock([
+        {
+          match: (request) => coopsEndpoint(request.url) === 'data',
+          respond: () =>
+            Response.json({ metadata: { name: 'Seattle' }, data: [coastalRow(2025, 3)] }),
+        },
+        {
+          match: (request) => coopsEndpoint(request.url) === 'trends',
+          respond: (request) => {
+            trendRequests.push(request);
+            return hangingTrends(request);
+          },
+        },
+      ]);
+      upstream.install();
+      onTestFinished(() => upstream.restore());
+      const ctx = createMockContext({
+        errors: noaaMarineGetMonthlyMeans.errors,
+        signal: caller.signal,
+      });
+
+      // The handler itself, not runToolContract, which settles any aborted call as RequestCancelled.
+      const run = noaaMarineGetMonthlyMeans.handler(
+        noaaMarineGetMonthlyMeans.input.parse(MARCH),
+        ctx,
+      );
+      await vi.waitFor(() => expect(trendRequests).toHaveLength(1));
+      const reason = new DOMException('Client cancelled', 'AbortError');
+      caller.abort(reason);
+
+      await expect(run).rejects.toBe(reason);
+      expect(trendRequests[0]?.signal.aborted).toBe(true);
+    });
+
+    it('attaches the trend to a page past the last month too', async () => {
+      fake(monthlyCoops(coastalSeries(2025, 1, 3)));
+      const result = await runToolContract(noaaMarineGetMonthlyMeans, {
+        ...MARCH,
+        begin_date: '20250101',
+        offset: 3,
+      });
+      const structured = result.structuredContent as Structured;
+
+      expect(structured.months).toEqual([]);
+      expect(structured.next_offset).toBeNull();
+      expect(structured.noaa_trend).toMatchObject({ trend: 0.82 });
+      expect(textOf(result)).toContain('**NOAA sea-level trend:** 0.82 ± 0.03 inches/decade');
+    });
+
+    it('composes the trend notice after the clamp notice, in one string', async () => {
+      fake(
+        monthlyCoops(
+          coastalSeries(2025, 1, 3),
+          'Seattle',
+          () => new Response('down', { status: 503 }),
+        ),
+      );
+      const result = await runToolContract(noaaMarineGetMonthlyMeans, {
+        ...MARCH,
+        begin_date: '20250101',
+        limit: 1001,
+      });
+
+      expect((result.structuredContent as Structured).notice).toBe(
+        `Requested limit 1001; applied limit 1000, the per-call cap. ${TREND_FAILED}`,
+      );
+    });
+
+    it('reads no trend when the months fail', async () => {
+      const upstream = fake(coopsError(NOT_OFFERED));
+      const result = await runToolContract(noaaMarineGetMonthlyMeans, {
+        station_id: '9447130',
+        begin_date: '20260101',
+        end_date: '20260731',
+      });
+
+      expectFailure(result, JsonRpcErrorCode.NotFound, 'no_data');
+      expect(callsTo(upstream, 'trends')).toHaveLength(0);
+    });
+
+    it('reads the trend list once per unit system across calls', async () => {
+      const upstream = fake(monthlyCoops([coastalRow(2025, 3)]));
+      await runToolContract(noaaMarineGetMonthlyMeans, MARCH);
+      await runToolContract(noaaMarineGetMonthlyMeans, { ...MARCH, station_id: '1630000' });
+      await runToolContract(noaaMarineGetMonthlyMeans, { ...MARCH, units: 'metric' });
+      await runToolContract(noaaMarineGetMonthlyMeans, { ...MARCH, units: 'metric' });
+
+      expect(callsTo(upstream, 'trends').map((url) => url.searchParams.get('units'))).toEqual([
+        null,
+        'metric',
+      ]);
+    });
+
+    it('advertises noaa_trend as an optional output field, in the description and the notice', () => {
+      const output = z.toJSONSchema(noaaMarineGetMonthlyMeans.output) as {
+        properties: Record<string, { type?: string }>;
+        required?: string[];
+      };
+
+      expect(output.properties.noaa_trend?.type).toBe('object');
+      expect(output.required).not.toContain('noaa_trend');
+      expect(noaaMarineGetMonthlyMeans.description).toContain('noaa_trend');
+      expect(noaaMarineGetMonthlyMeans.enrichment?.notice?.description).toContain('noaa_trend');
     });
   });
 });

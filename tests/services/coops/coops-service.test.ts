@@ -19,6 +19,13 @@ import {
   coopsEndpoint,
   installCoopsFake,
 } from '../../support/coops-http.js';
+import {
+  healthyTrends,
+  TRENDS_ENGLISH,
+  TRENDS_SINGLE,
+  trendList,
+  trendRow,
+} from '../../support/sea-level-trends.js';
 
 /** A live `MAX_SLACK` envelope: `Velocity_Major` and the mean bearings are JSON numbers, `Bin` and `Depth` strings. */
 const MAX_SLACK_BODY = {
@@ -1056,3 +1063,450 @@ describe.each(REQUEST_SITES)(
     });
   },
 );
+
+describe('CoopsService.getSeaLevelTrend', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setup();
+  });
+
+  const SEATTLE_ENGLISH = {
+    trend: 0.82,
+    trend_error: 0.03,
+    trend_units: 'inches/decade',
+    start_date: '1899-01-15',
+    end_date: '2025-12-15',
+  };
+  const BOSTON_NOTE =
+    'Combined with station 8516990 from 08/15/1931 to 10/15/1998 with an adjustment of 2.365 m.';
+
+  /** Serves the trend list with `respond`; any other CO-OPS request fails the test. */
+  function trendsFake(respond: (url: URL) => Response) {
+    const http = installCoopsFake((endpoint, url) => {
+      if (endpoint !== 'trends') throw new Error(`Unexpected CO-OPS ${endpoint} request: ${url}`);
+      return respond(url);
+    });
+    onTestFinished(() => http.restore());
+    return http;
+  }
+
+  /**
+   * Trend requests the test answers by hand. Each stays open until `release` answers the latest
+   * one, and rejects as fetch does when its signal aborts, so `requests[i].signal` shows whether
+   * the service withdrew it.
+   */
+  function heldTrends() {
+    const requests: Request[] = [];
+    let answer: (response: Response) => void = () => {
+      throw new Error('No trend request is open.');
+    };
+    const http = createFetchMock([
+      {
+        match: (request) => coopsEndpoint(request.url) === 'trends',
+        respond: (request) => {
+          requests.push(request);
+          return new Promise<Response>((resolve, reject) => {
+            answer = resolve;
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      },
+    ]);
+    http.install();
+    onTestFinished(() => http.restore());
+    return { requests, release: (response: Response) => answer(response) };
+  }
+
+  it('reads the english list with no units parameter, the station as NOAA publishes it', async () => {
+    const http = trendsFake(healthyTrends);
+    const lookup = await getCoopsService().getSeaLevelTrend(
+      '9447130',
+      'english',
+      createMockContext(),
+    );
+
+    expect(lookup).toEqual({ kind: 'trend', trend: SEATTLE_ENGLISH });
+    expect(callsTo(http, 'trends')).toHaveLength(1);
+    // `units=english` would come back in mm/yr, so the english read sends no units — only the
+    // `application` identifier every CO-OPS read carries.
+    expect(callsTo(http, 'trends')[0]?.search).toBe('?application=test');
+  });
+
+  it("reads the metric list with units=metric, NOAA's own figures rather than a conversion", async () => {
+    const http = trendsFake(healthyTrends);
+    const lookup = await getCoopsService().getSeaLevelTrend(
+      '9447130',
+      'metric',
+      createMockContext(),
+    );
+
+    // 0.82 inches/decade × 2.54 would read 2.08 ± 0.08.
+    expect(lookup).toEqual({
+      kind: 'trend',
+      trend: { ...SEATTLE_ENGLISH, trend: 2.09, trend_error: 0.07, trend_units: 'mm/yr' },
+    });
+    expect(callsTo(http, 'trends')[0]?.search).toBe('?units=metric&application=test');
+  });
+
+  it.each([
+    ['english', { trend: 2.12, trend_error: 0.58 }, { trend: -0.22, trend_error: 0.36 }],
+    ['metric', { trend: 5.37, trend_error: 1.47 }, { trend: -0.56, trend_error: 0.91 }],
+  ] as const)(
+    'carries the segment before a split as prior_segment, under %s',
+    async (units, current, prior) => {
+      trendsFake(healthyTrends);
+      const lookup = await getCoopsService().getSeaLevelTrend(
+        '1630000',
+        units,
+        createMockContext(),
+      );
+
+      expect(lookup).toEqual({
+        kind: 'trend',
+        trend: {
+          ...current,
+          trend_units: units === 'metric' ? 'mm/yr' : 'inches/decade',
+          start_date: '1993-09-08',
+          end_date: '2025-12-15',
+          prior_segment: { ...prior, start_date: '1948-01-15', end_date: '1993-08-08' },
+        },
+      });
+    },
+  );
+
+  it("relays NOAA's annotation verbatim, beside a prior segment where both apply", async () => {
+    trendsFake(healthyTrends);
+    const svc = getCoopsService();
+
+    expect(await svc.getSeaLevelTrend('8516945', 'english', createMockContext())).toEqual({
+      kind: 'trend',
+      trend: {
+        trend: 1.08,
+        trend_error: 0.04,
+        trend_units: 'inches/decade',
+        start_date: '1931-08-15',
+        end_date: '2025-12-15',
+        annotation: BOSTON_NOTE,
+      },
+    });
+    expect(await svc.getSeaLevelTrend('9414290', 'english', createMockContext())).toMatchObject({
+      kind: 'trend',
+      trend: {
+        prior_segment: { trend: 0.81, start_date: '1854-07-15', end_date: '1897-08-01' },
+        annotation: 'Possible datum shift',
+      },
+    });
+  });
+
+  it('reads a station absent from a full list as unpublished', async () => {
+    trendsFake(healthyTrends);
+    expect(
+      await getCoopsService().getSeaLevelTrend('9448794', 'english', createMockContext()),
+    ).toEqual({ kind: 'unpublished' });
+  });
+
+  it('matches the station ID exactly, Global IDs included', async () => {
+    trendsFake(healthyTrends);
+    const svc = getCoopsService();
+
+    expect(await svc.getSeaLevelTrend('010-001', 'metric', createMockContext())).toMatchObject({
+      kind: 'trend',
+      trend: { trend: 2.41, end_date: '2022-12-15' },
+    });
+    expect(await svc.getSeaLevelTrend('010001', 'metric', createMockContext())).toEqual({
+      kind: 'unpublished',
+    });
+    expect(await svc.getSeaLevelTrend('944713', 'metric', createMockContext())).toEqual({
+      kind: 'unpublished',
+    });
+  });
+
+  it('omits each field NOAA leaves null or dates in another form; a row with no trend reads as unpublished, and a figure with no units as failed', async () => {
+    const sparse = {
+      ...trendRow(TRENDS_ENGLISH, '9447130'),
+      trendError: null,
+      startDate: '1899-01-15',
+      endDate: null,
+    };
+    const split = { ...trendRow(TRENDS_ENGLISH, '1630000'), trendError0: null, startDate0: null };
+    const noTrend = { ...trendRow(TRENDS_ENGLISH, '1611400'), trend: null };
+    const noUnits = { ...trendRow(TRENDS_ENGLISH, '8516945'), trendUnits: null };
+    trendsFake(() => Response.json(trendList([sparse, split, noTrend, noUnits])));
+    const svc = getCoopsService();
+
+    expect(await svc.getSeaLevelTrend('9447130', 'english', createMockContext())).toEqual({
+      kind: 'trend',
+      trend: { trend: 0.82, trend_units: 'inches/decade' },
+    });
+    expect(await svc.getSeaLevelTrend('1630000', 'english', createMockContext())).toEqual({
+      kind: 'trend',
+      trend: {
+        trend: 2.12,
+        trend_error: 0.58,
+        trend_units: 'inches/decade',
+        start_date: '1993-09-08',
+        end_date: '2025-12-15',
+        prior_segment: { trend: -0.22, end_date: '1993-08-08' },
+      },
+    });
+    expect(await svc.getSeaLevelTrend('1611400', 'english', createMockContext())).toEqual({
+      kind: 'unpublished',
+    });
+    // A figure NOAA labels with no units is a trend that cannot be read, not a missing one.
+    expect(await svc.getSeaLevelTrend('8516945', 'english', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: false,
+    });
+  });
+
+  it("keeps every other station's trend when one row is malformed, and caches nothing", async () => {
+    const http = trendsFake(() =>
+      Response.json(
+        trendList([
+          trendRow(TRENDS_ENGLISH, '9447130'),
+          { ...trendRow(TRENDS_ENGLISH, '1630000'), trend: 'N/A' },
+          trendRow(TRENDS_ENGLISH, '1611400'),
+        ]),
+      ),
+    );
+    const svc = getCoopsService();
+
+    expect(await svc.getSeaLevelTrend('9447130', 'english', createMockContext())).toEqual({
+      kind: 'trend',
+      trend: SEATTLE_ENGLISH,
+    });
+    // The malformed row's own station, and a station the incomplete list cannot rule out.
+    expect(await svc.getSeaLevelTrend('1630000', 'english', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: false,
+    });
+    expect(await svc.getSeaLevelTrend('9448794', 'english', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: false,
+    });
+    expect(callsTo(http, 'trends')).toHaveLength(3);
+  });
+
+  it('reads a station absent from a list holding a row with no station ID as failed, not unpublished', async () => {
+    const { stationId: _dropped, ...unattributed } = trendRow(TRENDS_ENGLISH, '1630000');
+    trendsFake(() => Response.json(trendList([trendRow(TRENDS_ENGLISH, '9447130'), unattributed])));
+    const svc = getCoopsService();
+
+    expect(await svc.getSeaLevelTrend('9447130', 'english', createMockContext())).toEqual({
+      kind: 'trend',
+      trend: SEATTLE_ENGLISH,
+    });
+    expect(await svc.getSeaLevelTrend('1630000', 'english', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: false,
+    });
+  });
+
+  it('serves each unit system from one read for six hours, then reads it again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const start = new Date('2026-12-11T00:00:00Z').getTime();
+    vi.setSystemTime(start);
+    const http = trendsFake(healthyTrends);
+    const svc = getCoopsService();
+    const units = () => callsTo(http, 'trends').map((url) => url.searchParams.get('units'));
+
+    await svc.getSeaLevelTrend('9447130', 'english', createMockContext());
+    expect(await svc.getSeaLevelTrend('1630000', 'english', createMockContext())).toMatchObject({
+      kind: 'trend',
+    });
+    expect(await svc.getSeaLevelTrend('9448794', 'english', createMockContext())).toEqual({
+      kind: 'unpublished',
+    });
+    expect(units()).toEqual([null]);
+
+    await svc.getSeaLevelTrend('9447130', 'metric', createMockContext());
+    await svc.getSeaLevelTrend('1630000', 'metric', createMockContext());
+    expect(units()).toEqual([null, 'metric']);
+
+    vi.setSystemTime(start + 6 * 60 * 60 * 1000 - 1);
+    await svc.getSeaLevelTrend('9447130', 'english', createMockContext());
+    expect(units()).toEqual([null, 'metric']);
+
+    vi.setSystemTime(start + 6 * 60 * 60 * 1000);
+    await svc.getSeaLevelTrend('9447130', 'english', createMockContext());
+    expect(units()).toEqual([null, 'metric', null]);
+  });
+
+  it('uses a single-station answer for that station only and never caches it', async () => {
+    let body: object = TRENDS_SINGLE;
+    const http = trendsFake(() => Response.json(body));
+    const svc = getCoopsService();
+
+    expect(await svc.getSeaLevelTrend('9447130', 'english', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: false,
+    });
+    expect(await svc.getSeaLevelTrend('8516945', 'english', createMockContext())).toEqual({
+      kind: 'trend',
+      trend: {
+        trend: 1.08,
+        trend_error: 0.04,
+        trend_units: 'inches/decade',
+        start_date: '1931-08-15',
+        end_date: '2025-12-15',
+        annotation: BOSTON_NOTE,
+      },
+    });
+    expect(callsTo(http, 'trends')).toHaveLength(2);
+
+    // The next full list is read and cached.
+    body = TRENDS_ENGLISH;
+    expect(await svc.getSeaLevelTrend('9447130', 'english', createMockContext())).toEqual({
+      kind: 'trend',
+      trend: SEATTLE_ENGLISH,
+    });
+    await svc.getSeaLevelTrend('1630000', 'english', createMockContext());
+    expect(callsTo(http, 'trends')).toHaveLength(3);
+  });
+
+  it.each([
+    ['an HTTP 503', () => new Response('upstream down', { status: 503 })],
+    ['an HTTP 500', () => new Response('error', { status: 500 })],
+    ['an HTTP 404', () => new Response('not found', { status: 404 })],
+    [
+      'an HTML page',
+      () =>
+        new Response('<!DOCTYPE html><html><body>Down for maintenance</body></html>', {
+          headers: { 'content-type': 'text/html' },
+        }),
+    ],
+    ['a body that is not JSON', () => new Response('<<not json>>')],
+    ['JSON without the trend list', () => Response.json({ error: { message: 'unavailable' } })],
+    [
+      'a row whose trend is not a number',
+      () =>
+        Response.json(
+          trendList([
+            { ...trendRow(TRENDS_ENGLISH, '9447130'), trend: '0.82' },
+            trendRow(TRENDS_ENGLISH, '1630000'),
+          ]),
+        ),
+    ],
+    ['an empty list', () => Response.json(trendList([]))],
+  ])('reads %s as a failed read after one request, and caches nothing', async (_label, respond) => {
+    const http = trendsFake(respond);
+    const svc = getCoopsService();
+
+    expect(await svc.getSeaLevelTrend('9447130', 'english', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: false,
+    });
+    expect(callsTo(http, 'trends')).toHaveLength(1);
+    await svc.getSeaLevelTrend('9447130', 'english', createMockContext());
+    expect(callsTo(http, 'trends')).toHaveLength(2);
+  });
+
+  it('reads an HTTP 403 as the throttle after one request', async () => {
+    const http = trendsFake(() => new Response('{"message":"Forbidden"}', { status: 403 }));
+
+    expect(
+      await getCoopsService().getSeaLevelTrend('9447130', 'english', createMockContext()),
+    ).toEqual({ kind: 'failed', throttled: true });
+    expect(callsTo(http, 'trends')).toHaveLength(1);
+  });
+
+  it('gives up on a read that has not answered within 5 seconds, as a failed read', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const held = heldTrends();
+    let settled: unknown;
+    const lookup = getCoopsService()
+      .getSeaLevelTrend('9447130', 'english', createMockContext())
+      .then((result) => {
+        settled = result;
+        return result;
+      });
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(held.requests).toHaveLength(1);
+    expect(settled).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(lookup).resolves.toEqual({ kind: 'failed', throttled: false });
+    expect(held.requests[0]?.signal.aborted).toBe(true);
+  });
+
+  it('rejects a cancelled caller with its own reason and withdraws the request, never reading it as a failed read', async () => {
+    const held = heldTrends();
+    const caller = new AbortController();
+    const lookup = getCoopsService().getSeaLevelTrend(
+      '9447130',
+      'english',
+      createMockContext({ signal: caller.signal }),
+    );
+    await vi.waitFor(() => expect(held.requests).toHaveLength(1));
+
+    const reason = new DOMException('Client cancelled', 'AbortError');
+    caller.abort(reason);
+    await expect(lookup).rejects.toBe(reason);
+    expect(held.requests[0]?.signal.aborted).toBe(true);
+  });
+
+  it('shares one read between concurrent first lookups', async () => {
+    const held = heldTrends();
+    const svc = getCoopsService();
+    const seattle = svc.getSeaLevelTrend('9447130', 'english', createMockContext());
+    const kodiak = svc.getSeaLevelTrend('1630000', 'english', createMockContext());
+    await vi.waitFor(() => expect(held.requests).toHaveLength(1));
+
+    held.release(Response.json(TRENDS_ENGLISH));
+    await expect(seattle).resolves.toEqual({ kind: 'trend', trend: SEATTLE_ENGLISH });
+    await expect(kodiak).resolves.toMatchObject({ kind: 'trend', trend: { trend: 2.12 } });
+    expect(held.requests).toHaveLength(1);
+  });
+
+  it('keeps a shared read going for the caller still waiting when another cancels', async () => {
+    const held = heldTrends();
+    const svc = getCoopsService();
+    const leaving = new AbortController();
+    const left = svc.getSeaLevelTrend(
+      '9447130',
+      'english',
+      createMockContext({ signal: leaving.signal }),
+    );
+    const staying = svc.getSeaLevelTrend('1630000', 'english', createMockContext());
+    await vi.waitFor(() => expect(held.requests).toHaveLength(1));
+
+    const reason = new DOMException('Client cancelled', 'AbortError');
+    leaving.abort(reason);
+    await expect(left).rejects.toBe(reason);
+    expect(held.requests[0]?.signal.aborted).toBe(false);
+
+    held.release(Response.json(TRENDS_ENGLISH));
+    await expect(staying).resolves.toMatchObject({ kind: 'trend', trend: { trend: 2.12 } });
+    expect(held.requests).toHaveLength(1);
+  });
+
+  it('withdraws a shared read once every caller has cancelled, and the next lookup reads afresh', async () => {
+    const held = heldTrends();
+    const svc = getCoopsService();
+    const callers = [new AbortController(), new AbortController()];
+    const lookups = callers.map((caller) =>
+      svc.getSeaLevelTrend('9447130', 'english', createMockContext({ signal: caller.signal })),
+    );
+    await vi.waitFor(() => expect(held.requests).toHaveLength(1));
+
+    callers[0]?.abort(new DOMException('Client cancelled', 'AbortError'));
+    await expect(lookups[0]).rejects.toBeInstanceOf(DOMException);
+    expect(held.requests[0]?.signal.aborted).toBe(false);
+    callers[1]?.abort(new DOMException('Client cancelled', 'AbortError'));
+    await expect(lookups[1]).rejects.toBeInstanceOf(DOMException);
+    expect(held.requests[0]?.signal.aborted).toBe(true);
+
+    const fresh = svc.getSeaLevelTrend('9447130', 'english', createMockContext());
+    await vi.waitFor(() => expect(held.requests).toHaveLength(2));
+    held.release(Response.json(TRENDS_ENGLISH));
+    await expect(fresh).resolves.toEqual({ kind: 'trend', trend: SEATTLE_ENGLISH });
+  });
+});

@@ -13,7 +13,12 @@ import {
 } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { noaaMarineGetWaterLevel } from '@/mcp-server/tools/definitions/noaa-marine-get-water-level.tool.js';
-import { type CoopsService, initCoopsService } from '@/services/coops/coops-service.js';
+import {
+  type CoopsService,
+  getCoopsService,
+  initCoopsService,
+  type StationFloodData,
+} from '@/services/coops/coops-service.js';
 import type { CoopsStation, CoopsStationType } from '@/services/coops/types.js';
 import {
   type CoopsResponder,
@@ -22,6 +27,13 @@ import {
   healthyCoops,
   installCoopsFake,
 } from '../../support/coops-http.js';
+import {
+  CHARLESTON_8665530,
+  DULUTH_9099064,
+  LONG_BEACH_9410678,
+  LONGVIEW_9440422,
+  ST_HELENS_9439201,
+} from '../../support/coops-station-records.js';
 
 const OBS_ROWS = [
   { t: '2025-01-15 12:00', v: '8.23', s: '0.01', f: '0,0,0,0', q: 'p' },
@@ -38,10 +50,36 @@ function setupCoops() {
   initCoopsService(null as any, null as any, { applicationId: 'test' });
 }
 
+/**
+ * A station record that places every datum. The suites below drive the observed series through
+ * stubs and fakes that do not answer the flood-level read, so they get this record instead: they
+ * stay off the network, and no flood-threshold notice joins the notices they pin. The
+ * flood-threshold suite drops the stub and reads records through the fake upstream.
+ */
+const EVERY_DATUM_FLOOD_DATA: StationFloodData = {
+  datums: new Map([
+    ['MLLW', 1],
+    ['MHHW', 2],
+    ['MHW', 1.9],
+    ['MTL', 1.5],
+    ['MSL', 1.5],
+    ['MLW', 1.1],
+    ['NAVD88', 1.4],
+    ['GL_LWD', 0.5],
+    ['CRD_OFFSET', 0.2],
+  ]),
+  floodLevels: { nws_minor: 3 },
+  greatLakes: true,
+};
+
 describe('noaaMarineGetWaterLevel', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     setupCoops();
+    vi.spyOn(getCoopsService(), 'readStationFloodData').mockResolvedValue({
+      kind: 'read',
+      data: EVERY_DATUM_FLOOD_DATA,
+    });
   });
 
   it('returns observations with paired predictions and residual_summary', async () => {
@@ -133,10 +171,12 @@ describe('noaaMarineGetWaterLevel', () => {
     const ctx = createMockContext({ errors: noaaMarineGetWaterLevel.errors });
 
     const { getCoopsService } = await import('@/services/coops/coops-service.js');
+    const svc = getCoopsService();
     // CO-OPS returns HTTP 400 for invalid station IDs — simulate with McpError + status
-    vi.spyOn(getCoopsService(), 'fetchWaterLevel').mockRejectedValue(
+    vi.spyOn(svc, 'fetchWaterLevel').mockRejectedValue(
       new McpError(JsonRpcErrorCode.InvalidParams, 'CO-OPS fetch failed', { status: 400 }),
     );
+    vi.spyOn(svc, 'fetchWaterLevelPredictions').mockResolvedValue([]);
 
     const input = noaaMarineGetWaterLevel.input.parse({
       station_id: '0000000',
@@ -2292,6 +2332,561 @@ describe('noaaMarineGetWaterLevel', () => {
       });
 
       expect(errorOf(result).data?.reason).toBe('no_data');
+    });
+  });
+
+  // --- #61: the flood thresholds CO-OPS publishes for the station, on the requested datum ---
+
+  describe('flood thresholds', () => {
+    type Result = Awaited<ReturnType<typeof runToolContract>>;
+    type Structured = {
+      error?: { code: number };
+      flood_thresholds?: Record<string, number>;
+      notice?: string;
+      observations?: unknown[];
+    };
+    const structuredOf = (r: Result) => r.structuredContent as Structured;
+    const textOf = (r: Result) =>
+      r.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
+
+    /** A one-day window long past, so no catalog read is spent placing the station's date. */
+    const DAY = { begin_date: '20251001', end_date: '20251001' };
+
+    /** Two slots of each observed product, and a prediction series for the paired ones. */
+    const ROWS: Record<string, object[]> = {
+      water_level: [
+        { t: '2025-10-01 00:00', v: '1.010', s: '0.010', f: '0,0,0,0', q: 'v' },
+        { t: '2025-10-01 00:06', v: '1.020', s: '0.010', f: '0,0,0,0', q: 'v' },
+      ],
+      hourly_height: [
+        { t: '2025-10-01 00:00', v: '1.010', s: '0.010', f: '0,0' },
+        { t: '2025-10-01 01:00', v: '1.120', s: '0.010', f: '0,0' },
+      ],
+      high_low: [
+        { t: '2025-10-01 04:12', v: '2.010', ty: 'HH', f: '0,0' },
+        { t: '2025-10-01 10:30', v: '0.120', ty: 'L ', f: '0,0' },
+      ],
+      daily_mean: [
+        { t: '2025-10-01 00:00', v: '183.640', f: '0,0' },
+        { t: '2025-10-02 00:00', v: '183.650', f: '0,0' },
+      ],
+    };
+
+    function dataAnswer(url: URL): Response {
+      const product = url.searchParams.get('product') ?? '';
+      if (product === 'predictions') {
+        return Response.json({
+          predictions: [
+            { t: '2025-10-01 00:00', v: '1.000' },
+            { t: '2025-10-01 00:06', v: '1.010' },
+          ],
+        });
+      }
+      return Response.json({ metadata: { name: 'Station' }, data: ROWS[product] ?? [] });
+    }
+
+    /**
+     * Installs the fake CO-OPS upstream: `station` answers the mdapi station record read, the
+     * catalogs list `catalog`, details are absent, and `data` answers the datagetter.
+     */
+    function floodFake(
+      station: (request: Request) => Response | Promise<Response>,
+      options: { catalog?: object[]; data?: (url: URL) => Response } = {},
+    ): FetchMockHarness {
+      const http = createFetchMock([
+        { match: (r) => coopsEndpoint(r.url) === 'station', respond: station },
+        {
+          match: (r) => coopsEndpoint(r.url) === 'catalog',
+          respond: () => Response.json({ stations: options.catalog ?? [] }),
+        },
+        {
+          match: (r) => coopsEndpoint(r.url) === 'details',
+          respond: () => new Response(null, { status: 404 }),
+        },
+        {
+          match: (r) => coopsEndpoint(r.url) === 'data',
+          respond: (r) => (options.data ?? dataAnswer)(new URL(r.url)),
+        },
+      ]);
+      http.install();
+      onTestFinished(() => http.restore());
+      return http;
+    }
+
+    const record = (body: object) => () => Response.json(body);
+
+    /** A request that never answers, failing only when its signal aborts. */
+    function hangUntilAborted(request: Request): Promise<Response> {
+      return new Promise((_, reject) => {
+        const fail = () => reject(request.signal.reason);
+        if (request.signal.aborted) fail();
+        else request.signal.addEventListener('abort', fail, { once: true });
+      });
+    }
+
+    type StationBody = {
+      stations: {
+        datums: { datums: { name: string; value: number | null }[] };
+        floodlevels: Record<string, number | string | null> | null;
+      }[];
+    };
+
+    function withDatumValue(body: object, name: string, value: number | null): object {
+      const copy = structuredClone(body) as StationBody;
+      for (const entry of copy.stations[0]!.datums.datums) {
+        if (entry.name === name) entry.value = value;
+      }
+      return copy;
+    }
+
+    function withEveryLevelNull(body: object): object {
+      const copy = structuredClone(body) as StationBody;
+      const levels = copy.stations[0]!.floodlevels!;
+      for (const key of Object.keys(levels)) if (key !== 'self') levels[key] = null;
+      return copy;
+    }
+
+    beforeEach(() => {
+      // A fresh service: no stub on the station read, and an empty record cache.
+      setupCoops();
+    });
+
+    it("reports Charleston's NOS and NWS levels on MLLW in feet, on both surfaces", async () => {
+      const http = floodFake(record(CHARLESTON_8665530));
+      const result = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8665530',
+        ...DAY,
+      });
+      const structured = structuredOf(result);
+
+      expect(result.isError).toBeFalsy();
+      expect(structured.flood_thresholds).toEqual({
+        nos_minor: 7.635,
+        nos_moderate: 8.563,
+        nos_major: 9.833,
+        nws_minor: 7.001,
+        nws_moderate: 7.5,
+        nws_major: 8.002,
+      });
+      expect(structured).not.toHaveProperty('notice');
+
+      const text = textOf(result);
+      for (const line of [
+        'NOS minor 7.635 ft',
+        'NOS moderate 8.563 ft',
+        'NOS major 9.833 ft',
+        'NWS minor 7.001 ft',
+        'NWS moderate 7.5 ft',
+        'NWS major 8.002 ft',
+      ]) {
+        expect(text).toContain(line);
+      }
+      expect(text).not.toContain('action');
+
+      const reads = callsTo(http, 'station');
+      expect(reads).toHaveLength(1);
+      expect(reads[0]!.pathname).toBe('/mdapi/prod/webapi/stations/8665530.json');
+      expect(reads[0]!.searchParams.get('expand')).toBe('floodlevels,datums');
+      expect(reads[0]!.searchParams.get('units')).toBe('metric');
+    });
+
+    it("reports Charleston's levels in meters for units metric", async () => {
+      floodFake(record(CHARLESTON_8665530));
+      const result = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8665530',
+        units: 'metric',
+        ...DAY,
+      });
+
+      expect(structuredOf(result).flood_thresholds).toEqual({
+        nos_minor: 2.327,
+        nos_moderate: 2.61,
+        nos_major: 2.997,
+        nws_minor: 2.134,
+        nws_moderate: 2.286,
+        nws_major: 2.439,
+      });
+      expect(textOf(result)).toContain('NWS minor 2.134 m');
+    });
+
+    it.each([
+      [
+        'IGLD',
+        'english',
+        { nws_minor: 602.949, nws_moderate: 603.55, nws_major: 603.95, action: 602.451 },
+        'ft',
+      ],
+      [
+        'STND',
+        'english',
+        { nws_minor: 602.949, nws_moderate: 603.55, nws_major: 603.95, action: 602.451 },
+        'ft',
+      ],
+      [
+        'LWD',
+        'english',
+        { nws_minor: 1.9, nws_moderate: 2.5, nws_major: 2.9, action: 1.401 },
+        'ft',
+      ],
+      [
+        'LWD',
+        'metric',
+        { nws_minor: 0.579, nws_moderate: 0.762, nws_major: 0.884, action: 0.427 },
+        'm',
+      ],
+    ] as const)(
+      "places Duluth's Great Lakes levels on %s in %s units",
+      async (datum, units, expected, unit) => {
+        floodFake(record(DULUTH_9099064));
+        const result = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id: '9099064',
+          datum,
+          units,
+          ...DAY,
+        });
+        const structured = structuredOf(result);
+
+        expect(structured.flood_thresholds).toEqual(expected);
+        expect(structured).not.toHaveProperty('notice');
+        const text = textOf(result);
+        expect(text).toContain(`NWS minor ${expected.nws_minor} ${unit}`);
+        expect(text).toContain(`NWS action ${expected.action} ${unit}`);
+        expect(text).not.toContain('NOS');
+      },
+    );
+
+    it.each([
+      ['MHHW', '8665530', CHARLESTON_8665530, 0.377],
+      ['MHW', '8665530', CHARLESTON_8665530, 0.486],
+      ['MTL', '8665530', CHARLESTON_8665530, 1.282],
+      ['MSL', '8665530', CHARLESTON_8665530, 1.244],
+      ['MLW', '8665530', CHARLESTON_8665530, 2.077],
+      ['NAVD', '8665530', CHARLESTON_8665530, 1.177],
+      ['STND', '8665530', CHARLESTON_8665530, 2.977],
+      ['NAVD', '9439201', ST_HELENS_9439201, 6.017],
+      ['CRD', '9439201', ST_HELENS_9439201, 4.714],
+    ] as const)(
+      'reads datum %s at station %s from its datums-list plane',
+      async (datum, station_id, body, nwsMinor) => {
+        floodFake(record(body));
+        const result = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id,
+          datum,
+          units: 'metric',
+          ...DAY,
+        });
+
+        expect(structuredOf(result).flood_thresholds?.nws_minor).toBe(nwsMinor);
+        expect(textOf(result)).toContain(`NWS minor ${nwsMinor} m`);
+      },
+    );
+
+    it.each([
+      ['floodlevels: null', '9410678', LONG_BEACH_9410678],
+      ['every level null', '8665530', withEveryLevelNull(CHARLESTON_8665530)],
+    ])(
+      'omits flood_thresholds and says CO-OPS publishes none when the record carries %s',
+      async (_label, station_id, body) => {
+        floodFake(record(body));
+        const result = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id,
+          ...DAY,
+        });
+        const structured = structuredOf(result);
+
+        expect(result.isError).toBeFalsy();
+        expect(structured.observations).toHaveLength(2);
+        expect(structured).not.toHaveProperty('flood_thresholds');
+        const sentence = `CO-OPS publishes no flood thresholds for station ${station_id}`;
+        expect(structured.notice).toContain(sentence);
+        expect(textOf(result)).toContain(sentence);
+        expect(textOf(result)).not.toContain('NWS minor');
+      },
+    );
+
+    it.each([
+      ['NAVD', 'a datums list without NAVD88', '9440422', LONGVIEW_9440422],
+      ['IGLD', 'a coastal station', '8665530', CHARLESTON_8665530],
+      [
+        'MLLW',
+        'an MLLW plane CO-OPS left null',
+        '8665530',
+        withDatumValue(CHARLESTON_8665530, 'MLLW', null),
+      ],
+    ] as const)(
+      'omits flood_thresholds and names datum %s when the record has %s',
+      async (datum, _label, station_id, body) => {
+        floodFake(record(body));
+        const result = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id,
+          datum,
+          ...DAY,
+        });
+        const structured = structuredOf(result);
+
+        expect(result.isError).toBeFalsy();
+        expect(structured.observations).toHaveLength(2);
+        expect(structured).not.toHaveProperty('flood_thresholds');
+        expect(structured.notice).toContain(`does not place datum ${datum}`);
+        expect(structured.notice).toContain('STND');
+        expect(structured.notice).not.toContain('publishes no flood thresholds');
+        expect(textOf(result)).toContain(`does not place datum ${datum}`);
+      },
+    );
+
+    it.each([
+      ['an HTTP 500', () => new Response('upstream down', { status: 500 })],
+      [
+        'an HTTP 404',
+        () =>
+          Response.json(
+            { errorMsg: 'No station was found for id 8665530', errorCode: 404 },
+            { status: 404 },
+          ),
+      ],
+      [
+        'an HTML page on HTTP 200',
+        () => new Response('<!doctype html><html><body>Unavailable</body></html>'),
+      ],
+      ['a truncated JSON body', () => new Response('{"count":1,"stations":[{"id":"8665530",')],
+      ['a body of another shape', () => Response.json({ count: 0, stations: [] })],
+      ["another station's record", record(DULUTH_9099064)],
+    ])(
+      'returns the observed series with a failed-read notice after %s, in one request',
+      async (_label, respond) => {
+        const http = floodFake(respond);
+        const result = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id: '8665530',
+          ...DAY,
+        });
+        const structured = structuredOf(result);
+
+        expect(result.isError).toBeFalsy();
+        expect(structured.observations).toHaveLength(2);
+        expect(structured).not.toHaveProperty('flood_thresholds');
+        const sentence = 'The flood-threshold read for station 8665530 failed';
+        expect(structured.notice).toContain(sentence);
+        expect(structured.notice).toContain('Retry to obtain the flood thresholds.');
+        expect(structured.notice).not.toContain('temporarily refusing');
+        expect(textOf(result)).toContain(sentence);
+        // A best-effort read is never retried, so a failure costs exactly the one request.
+        expect(callsTo(http, 'station')).toHaveLength(1);
+      },
+    );
+
+    it('names the throttle, and the wait, when the read is answered HTTP 403', async () => {
+      const http = floodFake(
+        () => new Response('{"message":"Forbidden"}', { status: 403, statusText: 'Forbidden' }),
+      );
+      const result = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8665530',
+        ...DAY,
+      });
+      const structured = structuredOf(result);
+
+      expect(result.isError).toBeFalsy();
+      expect(structured.observations).toHaveLength(2);
+      expect(structured).not.toHaveProperty('flood_thresholds');
+      for (const surface of [structured.notice ?? '', textOf(result)]) {
+        expect(surface).toContain('The flood-threshold read for station 8665530 failed');
+        expect(surface).toContain('temporarily refusing requests');
+        expect(surface).toContain('couple of minutes');
+        expect(surface).not.toContain('Retry to obtain the flood thresholds.');
+      }
+      expect(callsTo(http, 'station')).toHaveLength(1);
+    });
+
+    it('gives up on a read that never answers within its few-second budget', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      floodFake(hangUntilAborted);
+
+      const pending = runToolContract(noaaMarineGetWaterLevel, { station_id: '8665530', ...DAY });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pending;
+      const structured = structuredOf(result);
+
+      expect(result.isError).toBeFalsy();
+      expect(structured.observations).toHaveLength(2);
+      expect(structured).not.toHaveProperty('flood_thresholds');
+      expect(structured.notice).toContain('The flood-threshold read for station 8665530 failed');
+    });
+
+    it('propagates the caller cancelling during the read, never folding it into a notice', async () => {
+      const controller = new AbortController();
+      const http = floodFake((request) => {
+        controller.abort();
+        return hangUntilAborted(request);
+      });
+
+      const result = await runToolContract(
+        noaaMarineGetWaterLevel,
+        { station_id: '8665530', ...DAY },
+        { context: { signal: controller.signal } },
+      );
+      const structured = structuredOf(result);
+
+      expect(callsTo(http, 'station')).toHaveLength(1);
+      expect(result.isError).toBe(true);
+      expect(structured.error?.code).toBe(JsonRpcErrorCode.RequestCancelled);
+      expect(structured).not.toHaveProperty('notice');
+      expect(textOf(result)).not.toContain('flood-threshold read');
+    });
+
+    it('reads a station once across calls, whatever the datum and units', async () => {
+      const http = floodFake(record(CHARLESTON_8665530));
+      const first = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8665530',
+        ...DAY,
+      });
+      const second = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8665530',
+        datum: 'NAVD',
+        units: 'metric',
+        ...DAY,
+      });
+
+      expect(structuredOf(first).flood_thresholds?.nws_minor).toBe(7.001);
+      expect(structuredOf(second).flood_thresholds?.nws_minor).toBe(1.177);
+      expect(callsTo(http, 'station')).toHaveLength(1);
+      expect(callsTo(http, 'data')).toHaveLength(4);
+    });
+
+    it('keeps a failed read out of the cache, so the next call reads again', async () => {
+      let answered = 0;
+      const http = floodFake(() =>
+        answered++ === 0
+          ? new Response('upstream down', { status: 503 })
+          : Response.json(CHARLESTON_8665530),
+      );
+      const first = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8665530',
+        ...DAY,
+      });
+      const second = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8665530',
+        ...DAY,
+      });
+
+      expect(structuredOf(first)).not.toHaveProperty('flood_thresholds');
+      expect(structuredOf(second).flood_thresholds?.nws_minor).toBe(7.001);
+      expect(callsTo(http, 'station')).toHaveLength(2);
+    });
+
+    it('caches a record that publishes no levels, the same as one that does', async () => {
+      const http = floodFake(record(LONG_BEACH_9410678));
+      for (let call = 0; call < 2; call++) {
+        const result = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id: '9410678',
+          ...DAY,
+        });
+        expect(structuredOf(result).notice).toContain('publishes no flood thresholds');
+      }
+      expect(callsTo(http, 'station')).toHaveLength(1);
+    });
+
+    it('reads the record again once the six-hour lifetime has passed', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const start = new Date('2026-12-11T12:00:00Z').getTime();
+      const http = floodFake(record(CHARLESTON_8665530));
+      const call = () =>
+        runToolContract(noaaMarineGetWaterLevel, { station_id: '8665530', ...DAY });
+
+      vi.setSystemTime(start);
+      await call();
+      vi.setSystemTime(start + 6 * 60 * 60 * 1000 - 1);
+      await call();
+      expect(callsTo(http, 'station')).toHaveLength(1);
+
+      vi.setSystemTime(start + 6 * 60 * 60 * 1000);
+      const refreshed = await call();
+      expect(callsTo(http, 'station')).toHaveLength(2);
+      expect(structuredOf(refreshed).flood_thresholds?.nws_minor).toBe(7.001);
+    });
+
+    it.each([
+      ['6min', '8665530', 'MLLW', CHARLESTON_8665530, 7.001],
+      ['hourly', '8665530', 'MLLW', CHARLESTON_8665530, 7.001],
+      ['high_low', '8665530', 'MLLW', CHARLESTON_8665530, 7.001],
+      ['daily_mean', '9099064', 'IGLD', DULUTH_9099064, 602.949],
+    ] as const)(
+      'carries flood_thresholds on the %s interval, on both surfaces',
+      async (interval, station_id, datum, body, nwsMinor) => {
+        floodFake(record(body), {
+          catalog: [
+            { id: '9099064', name: 'Duluth', lat: 46.7758, lng: -92.0919, greatlakes: true },
+          ],
+        });
+        const result = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id,
+          datum,
+          interval,
+          ...DAY,
+        });
+
+        expect(result.isError).toBeFalsy();
+        expect(structuredOf(result).flood_thresholds?.nws_minor).toBe(nwsMinor);
+        expect(textOf(result)).toContain(`NWS minor ${nwsMinor} ft`);
+      },
+    );
+
+    it('carries flood_thresholds on a page past the last observation', async () => {
+      floodFake(record(CHARLESTON_8665530));
+      const result = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8665530',
+        offset: 5,
+        ...DAY,
+      });
+
+      expect(structuredOf(result).observations).toEqual([]);
+      expect(structuredOf(result).flood_thresholds?.nws_minor).toBe(7.001);
+      expect(textOf(result)).toContain('NWS minor 7.001 ft');
+    });
+
+    it('makes no station read when the observed series fails', async () => {
+      const http = floodFake(record(CHARLESTON_8665530), {
+        data: (url) =>
+          url.searchParams.get('product') === 'predictions'
+            ? dataAnswer(url)
+            : Response.json({ metadata: { name: 'Charleston' }, data: [] }),
+      });
+      const result = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8665530',
+        ...DAY,
+      });
+
+      expect(result.isError).toBe(true);
+      expect(callsTo(http, 'station')).toHaveLength(0);
+    });
+
+    it('adds its sentence to the notices the call already carries, after them', async () => {
+      floodFake(record(LONG_BEACH_9410678), {
+        data: (url) =>
+          url.searchParams.get('product') === 'predictions'
+            ? dataAnswer(url)
+            : Response.json({
+                metadata: { name: 'Long Beach Fire Boat Pier' },
+                data: [
+                  { t: '2025-10-01 00:00', v: '1.010', s: '0.010', f: '0,0,0,0', q: 'v' },
+                  { t: '2025-10-01 00:06', v: '', s: '', f: '0,0,0,0', q: 'v' },
+                ],
+              }),
+      });
+      const result = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9410678',
+        limit: 1001,
+        ...DAY,
+      });
+      const notice = structuredOf(result).notice ?? '';
+
+      expect(notice).toMatch(
+        /^Requested limit 1001; applied limit 1000, the per-call cap\. 1 of the 2 sample slots .* CO-OPS publishes no flood thresholds for station 9410678/,
+      );
     });
   });
 });

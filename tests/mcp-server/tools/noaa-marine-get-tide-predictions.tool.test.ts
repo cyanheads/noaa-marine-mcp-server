@@ -9,6 +9,7 @@ import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testi
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { noaaMarineGetTidePredictions } from '@/mcp-server/tools/definitions/noaa-marine-get-tide-predictions.tool.js';
 import { CoopsBodyError, initCoopsService } from '@/services/coops/coops-service.js';
+import { type CoopsEndpoint, callsTo, installCoopsFake } from '../../support/coops-http.js';
 
 const TIDE_PREDICTIONS = [
   { t: '2025-01-15 06:23', v: '5.42', type: 'H' },
@@ -147,7 +148,9 @@ describe('noaaMarineGetTidePredictions', () => {
     const ctx = createMockContext({ errors: noaaMarineGetTidePredictions.errors });
 
     const { getCoopsService } = await import('@/services/coops/coops-service.js');
-    vi.spyOn(getCoopsService(), 'fetchTidePredictions').mockResolvedValue({
+    const svc = getCoopsService();
+    vi.spyOn(svc, 'getStations').mockResolvedValue([] as never);
+    vi.spyOn(svc, 'fetchTidePredictions').mockResolvedValue({
       predictions: [],
       stationName: 'Inactive',
     });
@@ -168,7 +171,9 @@ describe('noaaMarineGetTidePredictions', () => {
 
     const { getCoopsService } = await import('@/services/coops/coops-service.js');
     const svc = getCoopsService();
-    vi.spyOn(svc, 'getStations').mockResolvedValue([] as never);
+    vi.spyOn(svc, 'getStations').mockResolvedValue([
+      { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, state: 'WA', type: 'R' },
+    ] as never);
     vi.spyOn(svc, 'fetchTidePredictions').mockRejectedValue(
       new CoopsBodyError('no_predictions', 'CO-OPS error: No Predictions data was found.'),
     );
@@ -203,6 +208,177 @@ describe('noaaMarineGetTidePredictions', () => {
     await expect(noaaMarineGetTidePredictions.handler(input, ctx)).rejects.toMatchObject({
       code: JsonRpcErrorCode.NotFound,
       data: { reason: 'station_not_found' },
+    });
+  });
+
+  // --- CO-OPS answers an unknown ID with the no-predictions sentence; the gauge catalogs separate it ---
+
+  describe('no-predictions answer for an ID the tide catalog does not list', () => {
+    const CATALOGS: Record<string, unknown[]> = {
+      tidepredictions: [
+        { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, state: 'WA', type: 'R' },
+      ],
+      waterlevels: [
+        { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, state: 'WA' },
+        // A coastal water-level gauge CO-OPS publishes no tide predictions for.
+        { id: '8761955', name: 'Carrollton', lat: 29.9333, lng: -90.1353, state: 'LA' },
+      ],
+      historicwl: [
+        { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33 },
+        { id: '8761955', name: 'Carrollton', lat: 29.9333, lng: -90.1353 },
+      ],
+    };
+
+    /** CO-OPS's HTTP 200 answer to an MLLW prediction request it holds no series for. */
+    const NO_PREDICTIONS = {
+      error: {
+        message: 'No Predictions data was found. Please make sure the Datum input is valid.',
+      },
+    };
+
+    /** The fake upstream, with the named catalogs answering HTTP 404. */
+    function upstream(unreadable: readonly string[] = []) {
+      return installCoopsFake((endpoint: CoopsEndpoint, url: URL) => {
+        if (endpoint === 'details') return Response.json({ error: 'not found' }, { status: 404 });
+        if (endpoint === 'data') return Response.json(NO_PREDICTIONS);
+        const type = url.searchParams.get('type') ?? '';
+        return unreadable.includes(type)
+          ? Response.json({ error: 'unavailable' }, { status: 404 })
+          : Response.json({ stations: CATALOGS[type] ?? [] });
+      });
+    }
+
+    const run = (station_id: string, datum?: 'MHHW') =>
+      runToolContract(noaaMarineGetTidePredictions, {
+        station_id,
+        begin_date: '20261205',
+        end_date: '20261206',
+        ...(datum && { datum }),
+      });
+
+    type Envelope = {
+      error: {
+        code: number;
+        message: string;
+        data?: { reason?: string; recovery?: { hint?: string } };
+      };
+    };
+
+    it('reports an ID in none of the tide, water-level, or historic catalogs as station_not_found', async () => {
+      const http = upstream();
+      try {
+        const result = await run('9999990');
+        const { error } = result.structuredContent as Envelope;
+        const text = result.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
+
+        expect(error.data?.reason).toBe('station_not_found');
+        expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+        expect(callsTo(http, 'data')).toHaveLength(1);
+        expect(callsTo(http, 'catalog').map((url) => url.searchParams.get('type'))).toEqual(
+          expect.arrayContaining(['tidepredictions', 'waterlevels', 'historicwl']),
+        );
+        expect(error.message).toContain('9999990');
+        expect(error.message).not.toContain('wrong type or inactive');
+        expect(error.data?.recovery?.hint).toContain(
+          'noaa_marine_find_stations with types=["tide"]',
+        );
+        expect(text).toContain('(reason station_not_found');
+      } finally {
+        http.restore();
+      }
+    });
+
+    it('keeps no_predictions for a coastal water-level gauge outside the tide catalog', async () => {
+      const http = upstream();
+      try {
+        const result = await run('8761955');
+        const { error } = result.structuredContent as Envelope;
+
+        expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+        expect(error.data?.reason).toBe('no_predictions');
+        expect(error.message).toBe(
+          'No tide prediction data for station 8761955 — the station may be the wrong type or inactive.',
+        );
+      } finally {
+        http.restore();
+      }
+    });
+
+    it('keeps no_predictions when the gauge lookup cannot read the water-level catalog', async () => {
+      const http = upstream(['waterlevels']);
+      try {
+        const result = await run('9999990');
+        const { error } = result.structuredContent as Envelope;
+
+        expect(error.data?.reason).toBe('no_predictions');
+      } finally {
+        http.restore();
+      }
+    });
+
+    it('keeps no_predictions without a gauge lookup when the tide catalog could not be read', async () => {
+      const http = upstream(['tidepredictions']);
+      try {
+        const result = await run('9999990');
+        const { error } = result.structuredContent as Envelope;
+
+        expect(error.data?.reason).toBe('no_predictions');
+        expect(callsTo(http, 'catalog').map((url) => url.searchParams.get('type'))).not.toEqual(
+          expect.arrayContaining(['waterlevels']),
+        );
+        expect(callsTo(http, 'details')).toHaveLength(0);
+      } finally {
+        http.restore();
+      }
+    });
+
+    /*
+     * Under any datum but MLLW, CO-OPS's same sentence reads as datum_unavailable — and an ID it
+     * does not know at all gets that sentence too, so the datum answer needs the same lookup.
+     */
+    it('reports an ID in no catalog as station_not_found under a non-MLLW datum, not datum_unavailable', async () => {
+      const http = upstream();
+      try {
+        const result = await run('9999990', 'MHHW');
+        const { error } = result.structuredContent as Envelope;
+
+        expect(error.data?.reason).toBe('station_not_found');
+        expect(error.message).toBe(
+          'CO-OPS returned no tide predictions for station 9999990, which is in none of its tide-prediction, water-level, or historic water-level station lists.',
+        );
+        expect(error.message).not.toContain('does not carry datum');
+      } finally {
+        http.restore();
+      }
+    });
+
+    it('keeps datum_unavailable under a non-MLLW datum for a gauge outside the tide catalog', async () => {
+      const http = upstream();
+      try {
+        const result = await run('8761955', 'MHHW');
+        const { error } = result.structuredContent as Envelope;
+
+        expect(error.data?.reason).toBe('datum_unavailable');
+        expect(error.message).toBe('Station 8761955 does not carry datum MHHW.');
+      } finally {
+        http.restore();
+      }
+    });
+
+    it('keeps datum_unavailable without a gauge lookup for a station the tide catalog lists', async () => {
+      const http = upstream();
+      try {
+        const result = await run('9447130', 'MHHW');
+        const { error } = result.structuredContent as Envelope;
+
+        expect(error.data?.reason).toBe('datum_unavailable');
+        expect(callsTo(http, 'catalog').map((url) => url.searchParams.get('type'))).toEqual([
+          'tidepredictions',
+        ]);
+        expect(callsTo(http, 'details')).toHaveLength(0);
+      } finally {
+        http.restore();
+      }
     });
   });
 
@@ -371,6 +547,11 @@ describe('noaaMarineGetTidePredictions', () => {
     const AMBIGUOUS =
       'CO-OPS error: No Predictions data was found. Please make sure the Datum input is valid.';
 
+    /** The tide catalog listing 9439040, so a datum rejection there is about the datum. */
+    const CATALOG_9439040 = [
+      { id: '9439040', name: 'Astoria', lat: 46.2073, lng: -123.7683, state: 'OR', type: 'R' },
+    ];
+
     it('accepts every datum the predictions product serves', () => {
       for (const datum of [
         'MLLW',
@@ -410,7 +591,7 @@ describe('noaaMarineGetTidePredictions', () => {
 
       const { getCoopsService } = await import('@/services/coops/coops-service.js');
       const svc = getCoopsService();
-      vi.spyOn(svc, 'getStations').mockResolvedValue([] as never);
+      vi.spyOn(svc, 'getStations').mockResolvedValue(CATALOG_9439040 as never);
       vi.spyOn(svc, 'fetchTidePredictions').mockRejectedValue(
         new CoopsBodyError('datum_unavailable', AMBIGUOUS),
       );
@@ -439,7 +620,7 @@ describe('noaaMarineGetTidePredictions', () => {
       const ctx = createMockContext({ errors: noaaMarineGetTidePredictions.errors });
       const { getCoopsService } = await import('@/services/coops/coops-service.js');
       const svc = getCoopsService();
-      vi.spyOn(svc, 'getStations').mockResolvedValue([] as never);
+      vi.spyOn(svc, 'getStations').mockResolvedValue(CATALOG_9439040 as never);
       vi.spyOn(svc, 'fetchTidePredictions').mockRejectedValue(
         new CoopsBodyError('datum_unavailable', message),
       );
@@ -489,7 +670,9 @@ describe('noaaMarineGetTidePredictions', () => {
 
       const { getCoopsService } = await import('@/services/coops/coops-service.js');
       const svc = getCoopsService();
-      vi.spyOn(svc, 'getStations').mockResolvedValue([] as never);
+      vi.spyOn(svc, 'getStations').mockResolvedValue([
+        { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, state: 'WA', type: 'R' },
+      ] as never);
       // The service arm resolves the ambiguity from the requested datum; MLLW yields no_predictions.
       vi.spyOn(svc, 'fetchTidePredictions').mockRejectedValue(
         new CoopsBodyError('no_predictions', AMBIGUOUS),

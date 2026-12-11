@@ -7,6 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { clampLimit, limitSchema, offsetSchema } from '@/mcp-server/tools/limit-clamp.js';
+import { stationNameGuard } from '@/mcp-server/tools/station-name-guard.js';
 import { getCoopsService, isCoopsBodyError } from '@/services/coops/coops-service.js';
 import { COOPS_DATE_FORM, validateCoopsDateRange } from '@/services/coops/date-range.js';
 import { pageDisclosure, pageNotice, pageRows } from '@/services/coops/row-page.js';
@@ -107,6 +108,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       'Rows to return on this page from the series CO-OPS returned, either max/slack events or 6-minute rows.',
     ),
   }),
+  inputAliases: { start_date: 'begin_date', startDate: 'begin_date' },
 
   output: z.object({
     station_id: z.string().describe('Station ID echoed from the request — for chaining.'),
@@ -235,9 +237,16 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
 
   errors: [
     {
+      reason: 'station_name_given',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'station_id contains no digit, so it is a place name rather than a CO-OPS station ID, every one of which contains a digit. Rejected before any CO-OPS request.',
+      recovery:
+        'Resolve the place to a current station ID with noaa_marine_find_stations, query set to the name and types=["current"], or by latitude and longitude when no station carries the name, then call again with an ID whose bins[] report a harmonic prediction_class.',
+    },
+    {
       reason: 'station_not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'CO-OPS rejected the station ID as unknown or invalid — current stations require alphanumeric IDs.',
+      when: 'CO-OPS rejected the station ID as unknown or invalid — current stations require alphanumeric IDs — or reported no current predictions for an ID the current-predictions catalog does not list.',
       recovery:
         'Use noaa_marine_find_stations with types=["current"] to obtain a valid current station ID like ACT4176.',
     },
@@ -265,7 +274,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
     {
       reason: 'predictions_unavailable',
       code: JsonRpcErrorCode.NotFound,
-      when: 'The station is in the current-predictions catalog, but CO-OPS publishes no current predictions for it at any date.',
+      when: 'CO-OPS publishes no current predictions for the station at any date, and the current-predictions catalog lists it or could not be read.',
       recovery:
         'Try the next nearest current station from noaa_marine_find_stations, preferring one whose bins[] report a harmonic prediction_class.',
     },
@@ -288,6 +297,13 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
   ],
 
   async handler(input, ctx) {
+    const placeName = stationNameGuard(input.station_id, 'current');
+    if (placeName) {
+      throw ctx.fail('station_name_given', placeName.message, {
+        recovery: { hint: placeName.hint },
+      });
+    }
+
     // Validate dates locally before calling CO-OPS — impossible calendar dates and
     // reversed ranges would otherwise return an HTTP 400 that reads as station_not_found.
     const range = validateCoopsDateRange(input.begin_date, input.end_date);
@@ -358,11 +374,30 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
           );
         }
         if (err.coopsReason === 'predictions_unavailable') {
-          // A coverage statement about a station CO-OPS knows — the ID came from the
-          // discovery tool, so the recovery must not send the caller back to re-check it.
+          /*
+           * A coverage statement about a station CO-OPS knows — except that it sends the same
+           * sentence for an ID it does not know at all. The catalog read above separates them:
+           * an ID the catalog was read without is unknown. A cataloged ID came from the
+           * discovery tool, so its recovery must not send the caller back to re-check it, and an
+           * unread catalog cannot rule the ID out, so it keeps the coverage answer too. Membership
+           * ignores letter case, as CO-OPS does when it reads a current ID (`act4176` answers as
+           * ACT4176), so a cataloged station sent in another case is not reported unknown.
+           */
+          const requested = input.station_id.toUpperCase();
+          const cataloged =
+            currentStations.status === 'fulfilled' &&
+            currentStations.value.some((s) => s.id.toUpperCase() === requested);
+          if (currentStations.status === 'fulfilled' && !cataloged) {
+            throw ctx.fail(
+              'station_not_found',
+              `CO-OPS publishes no current predictions for station ${input.station_id}, which is not in its current-predictions catalog.`,
+            );
+          }
           throw ctx.fail(
             'predictions_unavailable',
-            `CO-OPS publishes no current predictions for station ${input.station_id}, though it is in the current-predictions catalog.`,
+            cataloged
+              ? `CO-OPS publishes no current predictions for station ${input.station_id}, though it is in the current-predictions catalog.`
+              : `CO-OPS publishes no current predictions for station ${input.station_id}.`,
           );
         }
         if (err.coopsReason === 'no_predictions') {

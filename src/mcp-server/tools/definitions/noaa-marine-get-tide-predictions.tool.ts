@@ -7,6 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { clampLimit, limitSchema, offsetSchema } from '@/mcp-server/tools/limit-clamp.js';
+import { stationNameGuard } from '@/mcp-server/tools/station-name-guard.js';
 import { getCoopsService, isCoopsBodyError } from '@/services/coops/coops-service.js';
 import { COOPS_DATE_FORM, validateCoopsDateRange } from '@/services/coops/date-range.js';
 import { isSubordinateTideStation } from '@/services/coops/prediction-class.js';
@@ -62,6 +63,7 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
       'Prediction rows to return on this page.',
     ),
   }),
+  inputAliases: { start_date: 'begin_date', startDate: 'begin_date' },
 
   output: z.object({
     station_id: z.string().describe('Station ID echoed from the request — for chaining.'),
@@ -144,9 +146,16 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
 
   errors: [
     {
+      reason: 'station_name_given',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'station_id contains no digit, so it is a place name rather than a CO-OPS station ID, every one of which contains a digit. Rejected before any CO-OPS request.',
+      recovery:
+        'Resolve the place to a tide station ID with noaa_marine_find_stations, query set to the name and types=["tide"], or by latitude and longitude when no station carries the name, then call again with that ID.',
+    },
+    {
       reason: 'station_not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'CO-OPS returned an error for the station ID — likely wrong type or invalid ID.',
+      when: 'CO-OPS rejected the station ID, or reported no predictions for an ID in none of its tide-prediction, water-level, or historic water-level station lists.',
       recovery:
         'Use noaa_marine_find_stations with types=["tide"] to obtain a valid tide station ID.',
     },
@@ -196,6 +205,13 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
   ],
 
   async handler(input, ctx) {
+    const placeName = stationNameGuard(input.station_id, 'tide');
+    if (placeName) {
+      throw ctx.fail('station_name_given', placeName.message, {
+        recovery: { hint: placeName.hint },
+      });
+    }
+
     // Validate dates locally before calling CO-OPS — impossible calendar dates and
     // reversed ranges would otherwise return an HTTP 400 that reads as station_not_found.
     const range = validateCoopsDateRange(input.begin_date, input.end_date);
@@ -256,9 +272,29 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
 
     if (predResult.status === 'rejected') {
       const err = predResult.reason;
+      /*
+       * CO-OPS answers an ID it does not know at all with the sentence it uses for a known
+       * station's missing series or unaccepted datum, and a tide-catalog miss alone cannot tell
+       * them apart: coastal water-level gauges outside that catalog get the sentence too. So an ID
+       * the tide catalog was read without is looked up in the gauge catalogs, on these failure
+       * paths only; `datum` is the lookup purpose that reports a station in neither as no_gauge
+       * rather than unknown. In none of the three, the ID is unknown. A lookup that could not
+       * finish leaves the station's own answer standing.
+       */
+      const failIfUnknownStation = async () => {
+        if (tideStations.status !== 'fulfilled' || stationMeta) return;
+        const gauge = await svc.lookupGauge(input.station_id, ctx, 'datum');
+        if (gauge.kind === 'no_gauge' && !gauge.tideStation) {
+          throw ctx.fail(
+            'station_not_found',
+            `CO-OPS returned no tide predictions for station ${input.station_id}, which is in none of its tide-prediction, water-level, or historic water-level station lists.`,
+          );
+        }
+      };
       // CO-OPS body-level errors carry a typed coopsReason — map to contract reasons.
       if (isCoopsBodyError(err)) {
         if (err.coopsReason === 'datum_unavailable') {
+          await failIfUnknownStation();
           // The retry never names the datum CO-OPS just rejected, MLLW included.
           const planes = (
             [
@@ -302,8 +338,9 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
             `CO-OPS does not have data for station ${input.station_id} — use noaa_marine_find_stations with types=["tide"] to verify the ID.`,
           );
         }
-        // no_data, no_predictions, predictions_unavailable — the station is known and its
-        // prediction series is not there, which is not a reason to re-verify the ID.
+        // no_data, no_predictions, predictions_unavailable — a known station's prediction series
+        // is not there, which is not a reason to re-verify the ID; an unknown one is.
+        await failIfUnknownStation();
         throw ctx.fail(
           'no_predictions',
           `No tide prediction data for station ${input.station_id} — the station may be the wrong type or inactive.`,

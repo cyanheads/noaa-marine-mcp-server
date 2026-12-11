@@ -658,7 +658,9 @@ describe('noaaMarineGetCurrents', () => {
   it('reports a coverage statement as predictions_unavailable rather than an unknown station', async () => {
     const { getCoopsService } = await import('@/services/coops/coops-service.js');
     const svc = getCoopsService();
-    vi.spyOn(svc, 'getStations').mockResolvedValue([] as never);
+    vi.spyOn(svc, 'getStations').mockResolvedValue([
+      { id: 'PCT1676', name: 'Bahia de Banderas', lat: 20.65, lng: -105.25, currbin: 1, type: 'S' },
+    ] as never);
     vi.spyOn(svc, 'fetchCurrentPredictions').mockRejectedValue(
       new CoopsBodyError(
         'predictions_unavailable',
@@ -674,17 +676,127 @@ describe('noaaMarineGetCurrents', () => {
     });
     const error = (
       result.structuredContent as {
-        error: { data?: { reason?: string; recovery?: { hint?: string } } };
+        error: { message: string; data?: { reason?: string; recovery?: { hint?: string } } };
       }
     ).error;
 
     expect(result.isError).toBe(true);
     expect(error.data?.reason).toBe('predictions_unavailable');
+    expect(error.message).toBe(
+      'CO-OPS publishes no current predictions for station PCT1676, though it is in the current-predictions catalog.',
+    );
     // The ID came from the discovery tool, so the recovery points at another station rather
     // than sending the caller back to re-verify this one.
     expect(error.data?.recovery?.hint).toBe(
       'Try the next nearest current station from noaa_marine_find_stations, preferring one whose bins[] report a harmonic prediction_class.',
     );
+  });
+
+  // --- The coverage sentence also answers an ID CO-OPS does not know; the catalog separates them ---
+
+  describe('"not available" answer for a station the catalog may not list', () => {
+    const NOT_AVAILABLE = {
+      error: { message: 'Currents predictions are not available from the requested station.' },
+    };
+
+    it('reports an ID the read catalog does not list as station_not_found', async () => {
+      const http = installCoopsFake((endpoint) =>
+        Response.json(
+          endpoint === 'catalog'
+            ? { stations: [{ id: 'ACT4176', name: 'Admiralty Inlet', lat: 48.15, lng: -122.75 }] }
+            : NOT_AVAILABLE,
+        ),
+      );
+      try {
+        const result = await runToolContract(noaaMarineGetCurrents, {
+          station_id: 'XQZ1234',
+          begin_date: '20261205',
+          end_date: '20261206',
+        });
+        const { error } = result.structuredContent as {
+          error: {
+            code: number;
+            message: string;
+            data?: { reason?: string; recovery?: { hint?: string } };
+          };
+        };
+        const text = result.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
+
+        expect(callsTo(http, 'data')).toHaveLength(1);
+        expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+        expect(error.data?.reason).toBe('station_not_found');
+        expect(error.message).not.toContain('is in the current-predictions catalog');
+        expect(error.message).toContain('XQZ1234');
+        expect(error.data?.recovery?.hint).toContain(
+          'noaa_marine_find_stations with types=["current"]',
+        );
+        expect(text).toContain('(reason station_not_found');
+      } finally {
+        http.restore();
+      }
+    });
+
+    it('keeps predictions_unavailable for a cataloged ID sent in another letter case', async () => {
+      // CO-OPS reads current IDs case-insensitively (`act4176` returns ACT4176's predictions), so
+      // `pct1676` is the cataloged weak-and-variable station PCT1676, not an unknown ID.
+      const http = installCoopsFake((endpoint) =>
+        Response.json(
+          endpoint === 'catalog'
+            ? {
+                stations: [
+                  {
+                    id: 'PCT1676',
+                    name: 'Elliott Bay entrance',
+                    lat: 47.612,
+                    lng: -122.40717,
+                    currbin: 1,
+                    type: 'W',
+                  },
+                ],
+              }
+            : NOT_AVAILABLE,
+        ),
+      );
+      try {
+        const result = await runToolContract(noaaMarineGetCurrents, {
+          station_id: 'pct1676',
+          begin_date: '20261205',
+          end_date: '20261206',
+        });
+        const { error } = result.structuredContent as {
+          error: { message: string; data?: { reason?: string } };
+        };
+
+        expect(error.data?.reason).toBe('predictions_unavailable');
+        expect(error.message).toBe(
+          'CO-OPS publishes no current predictions for station pct1676, though it is in the current-predictions catalog.',
+        );
+      } finally {
+        http.restore();
+      }
+    });
+
+    it('keeps predictions_unavailable when the catalog could not be read, without claiming the station is in it', async () => {
+      const { getCoopsService } = await import('@/services/coops/coops-service.js');
+      vi.spyOn(getCoopsService(), 'getStations').mockRejectedValue(new Error('catalog down'));
+      const http = installCoopsFake(() => Response.json(NOT_AVAILABLE));
+      try {
+        const result = await runToolContract(noaaMarineGetCurrents, {
+          station_id: 'PCT1676',
+          begin_date: '20261205',
+          end_date: '20261206',
+        });
+        const { error } = result.structuredContent as {
+          error: { message: string; data?: { reason?: string } };
+        };
+
+        expect(callsTo(http, 'data')).toHaveLength(1);
+        expect(error.data?.reason).toBe('predictions_unavailable');
+        expect(error.message).toBe('CO-OPS publishes no current predictions for station PCT1676.');
+      } finally {
+        http.restore();
+      }
+    });
   });
 
   it('still serves a subordinate current station its normal MAX_SLACK series', async () => {
@@ -772,7 +884,7 @@ describe('noaaMarineGetCurrents', () => {
     );
 
     const input = noaaMarineGetCurrents.input.parse({
-      station_id: 'BADID',
+      station_id: 'XQZ1234',
       begin_date: '20250115',
       end_date: '20250115',
     });
@@ -786,7 +898,9 @@ describe('noaaMarineGetCurrents', () => {
     const ctx = createMockContext({ errors: noaaMarineGetCurrents.errors });
 
     const { getCoopsService } = await import('@/services/coops/coops-service.js');
-    vi.spyOn(getCoopsService(), 'fetchCurrentPredictions').mockResolvedValue({
+    const svc = getCoopsService();
+    vi.spyOn(svc, 'getStations').mockResolvedValue([] as never);
+    vi.spyOn(svc, 'fetchCurrentPredictions').mockResolvedValue({
       events: [],
       stationName: 'Quiet',
     });
@@ -834,7 +948,7 @@ describe('noaaMarineGetCurrents', () => {
     );
 
     const input = noaaMarineGetCurrents.input.parse({
-      station_id: 'BADID',
+      station_id: 'XQZ1234',
       begin_date: '20250115',
       end_date: '20250115',
     });

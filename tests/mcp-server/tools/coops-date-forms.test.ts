@@ -1,11 +1,13 @@
 /**
  * @fileoverview The date-ranged CO-OPS tools accept `begin_date`/`end_date` as `YYYYMMDD` or
- * `YYYY-MM-DD`, each field on its own, and send CO-OPS `YYYYMMDD` either way. Driven through
+ * `YYYY-MM-DD`, each field on its own, and send CO-OPS `YYYYMMDD` either way; `start_date` and
+ * `startDate` are read as `begin_date` without being advertised. Driven through
  * the tool contract against a fake CO-OPS upstream, so the schema, the calendar check, and the
  * request the real service builds are all in the path.
  * @module tests/mcp-server/tools/coops-date-forms.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -17,20 +19,39 @@ import { callsTo, healthyCoops, installCoopsFake } from '../../support/coops-htt
 
 type DateInput = { begin_date: string; end_date: string };
 type Result = Awaited<ReturnType<typeof runToolContract>>;
+type DateTool =
+  | typeof noaaMarineGetTidePredictions
+  | typeof noaaMarineGetWaterLevel
+  | typeof noaaMarineGetCurrents;
 
 /** The three date-ranged tools, each run with the station ID its kind of station takes. */
-const TOOLS: { name: string; run: (dates: DateInput) => Promise<Result> }[] = [
+const TOOLS: {
+  definition: DateTool;
+  name: string;
+  /** Any arguments beside the station ID, as a client sends them — aliases included. */
+  call: (args: Record<string, string>) => Promise<Result>;
+  run: (dates: DateInput) => Promise<Result>;
+}[] = [
   {
+    definition: noaaMarineGetTidePredictions,
     name: noaaMarineGetTidePredictions.name,
+    call: (args) =>
+      runToolContract(noaaMarineGetTidePredictions, { station_id: '9447130', ...args } as never),
     run: (dates) =>
       runToolContract(noaaMarineGetTidePredictions, { station_id: '9447130', ...dates }),
   },
   {
+    definition: noaaMarineGetWaterLevel,
     name: noaaMarineGetWaterLevel.name,
+    call: (args) =>
+      runToolContract(noaaMarineGetWaterLevel, { station_id: '9447130', ...args } as never),
     run: (dates) => runToolContract(noaaMarineGetWaterLevel, { station_id: '9447130', ...dates }),
   },
   {
+    definition: noaaMarineGetCurrents,
     name: noaaMarineGetCurrents.name,
+    call: (args) =>
+      runToolContract(noaaMarineGetCurrents, { station_id: 'PUG1515', ...args } as never),
     run: (dates) => runToolContract(noaaMarineGetCurrents, { station_id: 'PUG1515', ...dates }),
   },
 ];
@@ -39,11 +60,15 @@ function textOf(result: Result): string {
   return result.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
 }
 
-function errorOf(result: Result): { code: number; data?: { reason?: string }; message: string } {
+function errorOf(result: Result): {
+  code: number;
+  data?: { reason?: string; recovery?: { hint?: string } };
+  message: string;
+} {
   return (result.structuredContent as { error: never }).error;
 }
 
-describe.each(TOOLS)('$name date forms', ({ run }) => {
+describe.each(TOOLS)('$name date forms', ({ call, definition, run }) => {
   let http: ReturnType<typeof installCoopsFake>;
 
   beforeEach(() => {
@@ -138,4 +163,43 @@ describe.each(TOOLS)('$name date forms', ({ run }) => {
       expect(http.calls).toHaveLength(0);
     },
   );
+
+  it.each(['start_date', 'startDate'])(
+    'reads %s as begin_date and sends CO-OPS that start',
+    async (alias) => {
+      const result = await call({ [alias]: '2026-09-15', end_date: '2026-09-21' });
+
+      expect(result.isError).toBeFalsy();
+      expect(sentDates().length).toBeGreaterThan(0);
+      for (const sent of sentDates()) expect(sent).toEqual({ begin: '20260915', end: '20260921' });
+    },
+  );
+
+  it('rejects start_date beside begin_date, naming it as the alias it is', async () => {
+    const result = await call({
+      begin_date: '2026-09-15',
+      start_date: '2026-09-16',
+      end_date: '2026-09-21',
+    });
+    const error = errorOf(result);
+    const sentence = 'start_date is an alias of begin_date; send one of them, not both.';
+
+    expect(result.isError).toBe(true);
+    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(error.data?.reason).toBe('invalid_arguments');
+    expect(error.data?.recovery?.hint).toContain(sentence);
+    expect(textOf(result)).toContain(sentence);
+    expect(http.calls).toHaveLength(0);
+  });
+
+  it('still advertises begin_date alone, and required', () => {
+    const schema = z.toJSONSchema(definition.input, { io: 'input' }) as {
+      properties: Record<string, unknown>;
+      required: string[];
+    };
+
+    expect(schema.required).toContain('begin_date');
+    expect(schema.properties).not.toHaveProperty('start_date');
+    expect(schema.properties).not.toHaveProperty('startDate');
+  });
 });

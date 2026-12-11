@@ -1,16 +1,21 @@
 /**
  * @fileoverview Fake CO-OPS HTTP upstream for tests that drive the real `CoopsService` through a
- * tool. Answers the station catalog (mdapi) and the data endpoint (datagetter) by path and
- * product, and records every request so a test can read what was sent and how often.
+ * tool. Answers the station catalog and station records (mdapi), the data endpoint (datagetter),
+ * and the sea-level trend list (dpapi) by path and product, and records every request so a test
+ * can read what was sent and how often.
  * @module tests/support/coops-http
  */
 
 import { createFetchMock, type FetchMockHarness } from '@cyanheads/mcp-ts-core/testing';
+import { SEATTLE_9447130 } from './coops-station-records.js';
 
 const COOPS_ORIGIN = 'https://api.tidesandcurrents.noaa.gov';
 
-/** Which CO-OPS endpoint a request reached. */
-export type CoopsEndpoint = 'catalog' | 'data' | 'details';
+/**
+ * Which CO-OPS endpoint a request reached. `station` is one station's mdapi record; `trends` is
+ * the dpapi sea-level trend list.
+ */
+export type CoopsEndpoint = 'catalog' | 'data' | 'details' | 'station' | 'trends';
 
 /** Classifies a request by origin and path; undefined for anything that is not CO-OPS. */
 export function coopsEndpoint(url: string): CoopsEndpoint | undefined {
@@ -19,7 +24,9 @@ export function coopsEndpoint(url: string): CoopsEndpoint | undefined {
   if (parsed.pathname === '/mdapi/prod/webapi/stations.json') return 'catalog';
   if (/^\/mdapi\/prod\/webapi\/stations\/[^/]+\/details\.json$/.test(parsed.pathname))
     return 'details';
+  if (/^\/mdapi\/prod\/webapi\/stations\/[^/]+\.json$/.test(parsed.pathname)) return 'station';
   if (parsed.pathname === '/api/prod/datagetter') return 'data';
+  if (parsed.pathname === '/dpapi/prod/webapi/product/sealvltrends.json') return 'trends';
   return undefined;
 }
 
@@ -178,6 +185,7 @@ export function healthyCoops(endpoint: CoopsEndpoint, url: URL): Response {
       ],
     });
   }
+  if (endpoint === 'station') return Response.json(SEATTLE_9447130);
 
   const product = url.searchParams.get('product');
   if (product === 'currents_predictions') {

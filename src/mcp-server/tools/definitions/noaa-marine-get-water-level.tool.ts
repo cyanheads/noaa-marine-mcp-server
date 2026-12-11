@@ -7,13 +7,19 @@ import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { clampLimit, limitSchema, offsetSchema } from '@/mcp-server/tools/limit-clamp.js';
+import { stationNameGuard } from '@/mcp-server/tools/station-name-guard.js';
 import {
   datumRetryHint,
+  datumZeroAboveStnd,
+  FLOOD_LEVEL_KEYS,
+  type FloodLevelKey,
   getCoopsService,
   isCoopsBodyError,
   isCoopsThrottled,
   noGaugeHint,
   retiredGaugeHint,
+  type StationFloodRead,
+  type WaterLevelDatum,
 } from '@/services/coops/coops-service.js';
 import {
   awaitsVerification,
@@ -112,9 +118,72 @@ async function waterLevelStationClock(
   return { utcOffsetHours: station.timezonecorr, observesDst: station.observedst === true };
 }
 
+/** Meters in a foot — the factor between CO-OPS's metric and english heights. */
+const METERS_PER_FOOT = 0.3048;
+
+/** How each flood level reads in `content[]`. */
+const FLOOD_LEVEL_LABELS: Record<FloodLevelKey, string> = {
+  nos_minor: 'NOS minor',
+  nos_moderate: 'NOS moderate',
+  nos_major: 'NOS major',
+  nws_minor: 'NWS minor',
+  nws_moderate: 'NWS moderate',
+  nws_major: 'NWS major',
+  action: 'NWS action',
+};
+
+/**
+ * The next step after a failed side read: wait when CO-OPS is throttling this server, since an
+ * immediate retry only re-sends into the block, and otherwise retry.
+ */
+function retryStep(throttled: boolean, what: string): string {
+  return throttled
+    ? `CO-OPS is temporarily refusing requests from this server after a burst of calls, so wait a couple of minutes before retrying for ${what}, and space successive calls.`
+    : `Retry to obtain ${what}.`;
+}
+
+/**
+ * The station's flood thresholds on the requested datum and units, or the notice saying why there
+ * are none. Computed in meters from the record and converted after — mdapi's own feet values are
+ * 0.01-ft roundings — so a threshold agrees with the observed heights it is read against.
+ */
+function floodThresholds(
+  read: StationFloodRead,
+  stationId: string,
+  datum: WaterLevelDatum,
+  units: 'english' | 'metric',
+): { thresholds: Partial<Record<FloodLevelKey, number>> } | { notice: string } {
+  if (read.kind === 'failed') {
+    return {
+      notice: `The flood-threshold read for station ${stationId} failed, so flood_thresholds is absent. The observations are still returned. ${retryStep(read.throttled, 'the flood thresholds')}`,
+    };
+  }
+  const { floodLevels } = read.data;
+  if (!floodLevels) {
+    return {
+      notice: `CO-OPS publishes no flood thresholds for station ${stationId}, so flood_thresholds is absent. The observed series is unaffected.`,
+    };
+  }
+  const zero = datumZeroAboveStnd(read.data, datum);
+  if (zero === undefined) {
+    return {
+      notice: `CO-OPS publishes flood thresholds for station ${stationId}, but the station's datums list does not place datum ${datum}, so flood_thresholds is absent. Request datum STND to read them on the station's own datum.`,
+    };
+  }
+  const metersPerUnit = units === 'english' ? METERS_PER_FOOT : 1;
+  const thresholds: Partial<Record<FloodLevelKey, number>> = {};
+  for (const key of FLOOD_LEVEL_KEYS) {
+    const level = floodLevels[key];
+    if (level !== undefined) {
+      thresholds[key] = Math.round(((level - zero) / metersPerUnit) * 1000) / 1000;
+    }
+  }
+  return { thresholds };
+}
+
 export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
   title: 'Get Water Level',
-  description: `Observed water level, real-time or historical, for a CO-OPS water-level station, paired with tide predictions for the same period so the residual (observed − predicted) shows storm surge when positive and anomalous drawdown when negative. The interval selects the cadence: 6min (default) is the full curve, hourly and high_low cover months to a year of the same series at far fewer rows, and daily_mean serves Great Lakes stations only. Each interval carries its own CO-OPS range ceiling — 31 days for 6min, 365 for hourly and high_low, 3655 for daily_mean — rejected locally before the call, and only 6min and hourly report a residual. Observations and predictions are fetched independently, so when the prediction series is empty, predictions_status says whether CO-OPS has none for this station and range or the prediction fetch failed — the observed series returns either way, and residual_summary is present only when both series are and the cadence supports the join. A sensor outage leaves slots with no reading; those slots are dropped and counted in gaps_dropped, so the observed series is continuous across the range only when that count is absent. Each call returns up to limit observations from offset, with the predictions in their time span; a range of at most limit observations returns whole, and a longer one reports rows_matched, rows_returned, and next_offset, the offset that reaches the rest. Use noaa_marine_find_stations first to resolve a station name or location to a valid station ID.`,
+  description: `Observed water level, real-time or historical, for a CO-OPS water-level station, paired with tide predictions for the same period so the residual (observed − predicted) shows storm surge when positive and anomalous drawdown when negative. The interval selects the cadence: 6min (default) is the full curve, hourly and high_low cover months to a year of the same series at far fewer rows, and daily_mean serves Great Lakes stations only. Each interval carries its own CO-OPS range ceiling — 31 days for 6min, 365 for hourly and high_low, 3655 for daily_mean — rejected locally before the call, and only 6min and hourly report a residual. Observations and predictions are fetched independently, so when the prediction series is empty, predictions_status says whether CO-OPS has none for this station and range or the prediction fetch failed — the observed series returns either way, and residual_summary is present only when both series are and the cadence supports the join. The NOS high-tide-flooding and NWS flood levels CO-OPS publishes for the station come back as flood_thresholds, on the requested datum and units, to read the observed heights against; the field is absent, and the notice says why, when CO-OPS publishes none, the station's datums do not place the requested datum, or the read failed. A sensor outage leaves slots with no reading; those slots are dropped and counted in gaps_dropped, so the observed series is continuous across the range only when that count is absent. Each call returns up to limit observations from offset, with the predictions in their time span; a range of at most limit observations returns whole, and a longer one reports rows_matched, rows_returned, and next_offset, the offset that reaches the rest. Use noaa_marine_find_stations first to resolve a station name or location to a valid station ID.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -162,6 +231,7 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
       'Observation rows to return on this page; predictions cover the same time span.',
     ),
   }),
+  inputAliases: { start_date: 'begin_date', startDate: 'begin_date' },
 
   output: z.object({
     station_id: z.string().describe('Station ID echoed from the request — for chaining.'),
@@ -229,6 +299,26 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
       .describe(
         'Highest and lowest observations at this cadence across the full matched series before paging. On daily_mean, both values are daily averages.',
       ),
+    flood_thresholds: z
+      .object({
+        nos_minor: z.number().optional().describe("NOAA's minor high-tide-flooding threshold."),
+        nos_moderate: z
+          .number()
+          .optional()
+          .describe("NOAA's moderate high-tide-flooding threshold."),
+        nos_major: z.number().optional().describe("NOAA's major high-tide-flooding threshold."),
+        nws_minor: z.number().optional().describe('National Weather Service minor flood stage.'),
+        nws_moderate: z
+          .number()
+          .optional()
+          .describe('National Weather Service moderate flood stage.'),
+        nws_major: z.number().optional().describe('National Weather Service major flood stage.'),
+        action: z.number().optional().describe('National Weather Service action stage.'),
+      })
+      .optional()
+      .describe(
+        "The flood thresholds CO-OPS publishes for the station, as heights in the requested units (feet for english, meters for metric) on the requested datum, to read the observed heights against. Each level is present only when CO-OPS publishes it. The nos_ levels are NOAA's high-tide-flooding thresholds; the nws_ levels and action are National Weather Service flood categories. Absent when CO-OPS publishes none for the station, when the station's datums do not place the requested datum, or when the read failed — the notice says which.",
+      ),
     residual_summary: z
       .object({
         max_surge: z
@@ -265,7 +355,7 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
       .string()
       .optional()
       .describe(
-        'That limit was clamped to its cap, why the paired prediction series is missing or carries no residual, how many sample slots were dropped, where a recent hourly or daily mean series ends short of the requested range, and what this page covers — whichever apply, composed into one string.',
+        'That limit was clamped to its cap, why the paired prediction series is missing or carries no residual, how many sample slots were dropped, where a recent hourly or daily mean series ends short of the requested range, why flood_thresholds is absent, and what this page covers — whichever apply, composed into one string.',
       ),
     predictions_status: z
       .enum(['empty', 'unavailable'])
@@ -318,6 +408,13 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
   },
 
   errors: [
+    {
+      reason: 'station_name_given',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'station_id contains no digit, so it is a place name rather than a CO-OPS station ID, every one of which contains a digit. Rejected before any CO-OPS request.',
+      recovery:
+        'Resolve the place to a water-level station ID with noaa_marine_find_stations, query set to the name and types=["water_level"], or by latitude and longitude when no station carries the name, then call again with that ID.',
+    },
     {
       reason: 'station_not_found',
       code: JsonRpcErrorCode.NotFound,
@@ -393,6 +490,13 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
   ],
 
   async handler(input, ctx) {
+    const placeName = stationNameGuard(input.station_id, 'water_level');
+    if (placeName) {
+      throw ctx.fail('station_name_given', placeName.message, {
+        recovery: { hint: placeName.hint },
+      });
+    }
+
     // Validate dates locally before calling CO-OPS — impossible calendar dates and
     // reversed ranges would otherwise return an HTTP 400 that reads as station_not_found.
     const range = validateCoopsDateRange(input.begin_date, input.end_date);
@@ -629,6 +733,15 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
       );
     }
 
+    // Read only once the observed series has succeeded: a failed call spends nothing on it, and
+    // a station ID CO-OPS does not know never reaches the record cache.
+    const flood = floodThresholds(
+      await svc.readStationFloodData(input.station_id, ctx),
+      input.station_id,
+      input.datum,
+      input.units,
+    );
+
     const rawPred = predResult.status === 'fulfilled' ? predResult.value : [];
     const predictions = rawPred.map((p) => ({
       time: p.t,
@@ -660,13 +773,8 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
         );
       } else if (predErr) {
         ctx.enrich({ predictions_status: 'unavailable' });
-        // A throttled fetch clears on its own after a couple of minutes; an immediate retry
-        // only re-sends into the block, so the notice names the wait instead.
-        const nextStep = isCoopsThrottled(predErr)
-          ? 'CO-OPS is temporarily refusing requests from this server after a burst of calls, so wait a couple of minutes before retrying for the comparison series, and space successive calls.'
-          : 'Retry to obtain the comparison series.';
         notices.push(
-          `The tide-prediction fetch for station ${input.station_id} failed, so no prediction series is available to compare against and no residual could be computed. The available observations are still returned. ${nextStep}`,
+          `The tide-prediction fetch for station ${input.station_id} failed, so no prediction series is available to compare against and no residual could be computed. The available observations are still returned. ${retryStep(isCoopsThrottled(predErr), 'the comparison series')}`,
         );
       } else {
         ctx.enrich({ predictions_status: 'empty' });
@@ -696,6 +804,8 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
         );
       }
     }
+
+    if ('notice' in flood) notices.push(flood.notice);
 
     /*
      * The residual is computed across the whole matched series, before paging, so the largest
@@ -789,6 +899,7 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
       observations: paged.page.rows,
       predictions: paged.companion,
       observed_extremes: { max: maxObserved, min: minObserved },
+      ...('thresholds' in flood ? { flood_thresholds: flood.thresholds } : {}),
       ...(residualSummary ? { residual_summary: residualSummary } : {}),
     };
   },
@@ -801,6 +912,16 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
       `**Datum:** ${result.datum} · **Units:** ${result.units} · **Interval:** ${result.interval}`,
       `**Max observed:** ${max.value} ${unit} at ${escapeMarkdownInline(max.time)} · **Min observed:** ${min.value} ${unit} at ${escapeMarkdownInline(min.time)}`,
     ];
+
+    const thresholds = result.flood_thresholds;
+    if (thresholds) {
+      const levels = FLOOD_LEVEL_KEYS.flatMap((key) =>
+        thresholds[key] === undefined
+          ? []
+          : [`${FLOOD_LEVEL_LABELS[key]} ${thresholds[key]} ${unit}`],
+      );
+      lines.push(`**Flood thresholds:** ${levels.join(' · ')}`);
+    }
 
     if (result.residual_summary) {
       const { max_surge, max_drawdown, max_surge_at, max_drawdown_at } = result.residual_summary;
