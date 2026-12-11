@@ -66,7 +66,11 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
   inputAliases: { start_date: 'begin_date', startDate: 'begin_date' },
 
   output: z.object({
-    station_id: z.string().describe('Station ID echoed from the request — for chaining.'),
+    station_id: z
+      .string()
+      .describe(
+        'Station ID that was read, for chaining: the requested ID, spelled as the CO-OPS tide catalog spells it when the catalog lists it in another letter case.',
+      ),
     station_name: z
       .string()
       .describe('Station name as returned by CO-OPS — confirms the correct station was queried.'),
@@ -232,14 +236,16 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
     // station's with the same message an unaccepted datum produces, so the failure text alone
     // cannot separate the two. Read it before spending the data call. Best-effort, as ever:
     // a catalog that could not be read falls through to CO-OPS rather than blocking. Matched in
-    // any letter case, as on get_currents, so a cataloged alphanumeric ID sent in another case
-    // (`twc1165`) is neither missed by the subordinate check nor reported unknown below.
+    // any letter case, but CO-OPS reads a tide ID case-sensitively (`twc1165` is "not a valid
+    // station" where `TWC1165` answers), so a cataloged ID is sent and echoed as the catalog
+    // spells it.
     const [tideStations] = await Promise.allSettled([svc.getStations('tidepredictions', ctx)]);
     const requestedId = input.station_id.toUpperCase();
     const stationMeta =
       tideStations.status === 'fulfilled'
         ? tideStations.value.find((s) => s.id.toUpperCase() === requestedId)
         : undefined;
+    const stationId = stationMeta?.id ?? input.station_id;
 
     if (input.interval === '6min' && isSubordinateTideStation(stationMeta?.type)) {
       const referenceId = stationMeta?.reference_id;
@@ -261,7 +267,7 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
     const [predResult] = await Promise.allSettled([
       svc.fetchTidePredictions(
         {
-          station: input.station_id,
+          station: stationId,
           begin_date: range.beginDate,
           end_date: range.endDate,
           datum: input.datum,
@@ -400,7 +406,7 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
     });
 
     return {
-      station_id: input.station_id,
+      station_id: stationId,
       station_name: stationMeta?.name ?? result.stationName,
       datum: input.datum,
       units: input.units,

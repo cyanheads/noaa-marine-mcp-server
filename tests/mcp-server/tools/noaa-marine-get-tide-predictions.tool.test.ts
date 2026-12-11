@@ -217,16 +217,6 @@ describe('noaaMarineGetTidePredictions', () => {
     const CATALOGS: Record<string, unknown[]> = {
       tidepredictions: [
         { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, state: 'WA', type: 'R' },
-        // A tide station with an alphanumeric ID, which a caller can send in another letter case.
-        {
-          id: 'TWC1165',
-          name: 'Peavine Pass',
-          lat: 48.6,
-          lng: -122.8,
-          state: '',
-          type: 'S',
-          reference_id: '9444900',
-        },
       ],
       waterlevels: [
         { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, state: 'WA' },
@@ -390,19 +380,85 @@ describe('noaaMarineGetTidePredictions', () => {
         http.restore();
       }
     });
+  });
 
-    it('reads a cataloged ID sent in another letter case as listed, never as unknown', async () => {
+  // --- CO-OPS reads a tide ID case-sensitively; the catalog supplies the spelling it knows ---
+
+  describe('a cataloged alphanumeric ID sent in another letter case', () => {
+    /** Peavine Pass, a subordinate tide station with an alphanumeric ID. */
+    const PEAVINE_PASS = {
+      id: 'TWC1165',
+      name: 'Peavine Pass',
+      lat: 48.6,
+      lng: -122.8,
+      state: '',
+      type: 'S',
+      reference_id: '9444900',
+    };
+
+    /**
+     * The fake upstream. The data endpoint answers a station ID only in the catalog's spelling:
+     * any other casing gets the HTTP 400 "not a valid station" body CO-OPS sends for `twc1165`.
+     */
+    function upstream() {
+      return installCoopsFake((endpoint: CoopsEndpoint, url: URL) => {
+        if (endpoint === 'catalog') return Response.json({ stations: [PEAVINE_PASS] });
+        if (endpoint !== 'data') throw new Error(`Unexpected CO-OPS ${endpoint} request: ${url}`);
+        if (url.searchParams.get('station') !== PEAVINE_PASS.id) {
+          return Response.json(
+            { error: { message: ' The station is not a valid station or there is system error.' } },
+            { status: 400 },
+          );
+        }
+        return Response.json({ predictions: TIDE_PREDICTIONS });
+      });
+    }
+
+    const run = (interval: 'hilo' | '6min') =>
+      runToolContract(noaaMarineGetTidePredictions, {
+        station_id: 'twc1165',
+        begin_date: '20261205',
+        end_date: '20261206',
+        interval,
+      });
+
+    it('sends the ID to CO-OPS as the catalog spells it, and returns that spelling', async () => {
       const http = upstream();
       try {
-        const result = await run('twc1165', 'MHHW');
-        const { error } = result.structuredContent as Envelope;
+        const result = await run('hilo');
 
-        expect(error.data?.reason).toBe('datum_unavailable');
-        expect(error.message).toBe('Station twc1165 does not carry datum MHHW.');
-        expect(callsTo(http, 'catalog').map((url) => url.searchParams.get('type'))).toEqual([
-          'tidepredictions',
+        expect(result.isError).toBeFalsy();
+        expect(callsTo(http, 'data').map((url) => url.searchParams.get('station'))).toEqual([
+          'TWC1165',
         ]);
-        expect(callsTo(http, 'details')).toHaveLength(0);
+        expect(result.structuredContent).toMatchObject({
+          station_id: 'TWC1165',
+          station_name: 'Peavine Pass',
+          predictions: [
+            { time: '2025-01-15 06:23', height: 5.42, type: 'H' },
+            { time: '2025-01-15 12:51', height: -0.31, type: 'L' },
+          ],
+        });
+      } finally {
+        http.restore();
+      }
+    });
+
+    it('refuses 6min as subordinate_no_6min without a data request, and the hilo retry its hint names succeeds', async () => {
+      const http = upstream();
+      try {
+        const refused = await run('6min');
+        const { error } = refused.structuredContent as {
+          error: { data?: { reason?: string; recovery?: { hint?: string } } };
+        };
+
+        expect(error.data?.reason).toBe('subordinate_no_6min');
+        expect(error.data?.recovery?.hint).toContain('Retry with interval="hilo" for twc1165');
+        expect(callsTo(http, 'data')).toHaveLength(0);
+
+        const retried = await run('hilo');
+        expect(retried.isError).toBeFalsy();
+        expect(retried.structuredContent).toMatchObject({ station_id: 'TWC1165' });
       } finally {
         http.restore();
       }
