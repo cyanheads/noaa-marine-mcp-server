@@ -33,7 +33,7 @@
     "NOAA_CLAMP_LIMITS": {
       "type": "string",
       "title": "Clamp limits",
-      "description": "Clamp a limit above its cap (1000 rows on the series tools, 200 stations on noaa_marine_find_stations) to the cap with a notice. Set false to advertise and enforce each cap as a schema maximum instead. Leave blank for true.",
+      "description": "Clamp a limit above its cap (1,000 series rows, 200 stations, 24 conditions rows) to the cap with a notice. Set false to advertise and enforce each cap as a schema maximum instead. Leave blank for true.",
       "default": "",
       "required": false
     }
