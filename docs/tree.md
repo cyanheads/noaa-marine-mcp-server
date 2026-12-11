@@ -1,6 +1,6 @@
 # noaa-marine-mcp-server - Directory Structure
 
-Generated on: 2026-11-13 16:07:47
+Generated on: 2026-12-11 10:41:35
 
 ```text
 noaa-marine-mcp-server/
@@ -164,13 +164,15 @@ noaa-marine-mcp-server/
 │   │       │   ├── noaa-marine-get-ocean-observations.tool.ts
 │   │       │   ├── noaa-marine-get-tide-predictions.tool.ts
 │   │       │   └── noaa-marine-get-water-level.tool.ts
-│   │       └── limit-clamp.ts
+│   │       ├── limit-clamp.ts
+│   │       └── station-name-guard.ts
 │   ├── services/
 │   │   ├── coops/
 │   │   │   ├── coops-service.ts
 │   │   │   ├── date-range.ts
 │   │   │   ├── prediction-class.ts
 │   │   │   ├── row-page.ts
+│   │   │   ├── sea-level-trend.ts
 │   │   │   ├── station-state.ts
 │   │   │   └── types.ts
 │   │   ├── ndbc/
@@ -180,6 +182,11 @@ noaa-marine-mcp-server/
 │   │   └── geo.ts
 │   └── index.ts
 ├── tests/
+│   ├── fixtures/
+│   │   └── sealvltrends/
+│   │       ├── english.json
+│   │       ├── metric.json
+│   │       └── single-8516945.json
 │   ├── mcp-server/
 │   │   ├── resources/
 │   │   │   └── noaa-marine-station.resource.test.ts
@@ -195,7 +202,8 @@ noaa-marine-mcp-server/
 │   │       ├── noaa-marine-get-monthly-means.tool.test.ts
 │   │       ├── noaa-marine-get-ocean-observations.tool.test.ts
 │   │       ├── noaa-marine-get-tide-predictions.tool.test.ts
-│   │       └── noaa-marine-get-water-level.tool.test.ts
+│   │       ├── noaa-marine-get-water-level.tool.test.ts
+│   │       └── station-name-guard.test.ts
 │   ├── prompts/
 │   ├── resources/
 │   ├── scripts/
@@ -210,7 +218,9 @@ noaa-marine-mcp-server/
 │   │       ├── ndbc-service.test.ts
 │   │       └── observation-age.test.ts
 │   ├── support/
-│   │   └── coops-http.ts
+│   │   ├── coops-http.ts
+│   │   ├── coops-station-records.ts
+│   │   └── sea-level-trends.ts
 │   └── tools/
 ├── .dockerignore
 ├── .env.example

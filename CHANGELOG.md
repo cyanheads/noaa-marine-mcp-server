@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.7.3](changelog/0.7.x/0.7.3.md) — 2026-12-11
+
+Flood thresholds on observed water levels, NOAA's published sea-level trend on monthly means, and recent buoy rows for consecutive-reading checks
+
 ## [0.7.2](changelog/0.7.x/0.7.2.md) — 2026-11-13
 
 Show what NOAA marine observations and predictions actually cover
