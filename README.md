@@ -13,7 +13,7 @@
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/noaa-marine-mcp-server/releases/latest/download/noaa-marine-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=noaa-marine-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvbm9hYS1tYXJpbmUtbWNwLXNlcnZlciJdfQ==) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22noaa-marine-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fnoaa-marine-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/noaa-marine-mcp-server/releases/latest/download/noaa-marine-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22noaa-marine-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fnoaa-marine-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
 
@@ -37,10 +37,10 @@ US tides, currents, water levels, and buoy observations from NOAA CO-OPS and NDB
 |:-----|:------------|
 | `noaa_marine_find_stations` | Find CO-OPS tide, water-level, and current stations and NDBC buoys by location, name, ID, state, or capability |
 | `noaa_marine_get_tide_predictions` | High/low tide predictions or a 6-minute curve for a CO-OPS tide station |
-| `noaa_marine_get_water_level` | Observed water level at four cadences, with extrema and storm-surge residuals where available |
-| `noaa_marine_get_monthly_means` | Verified monthly tidal datums and extremes for a CO-OPS water-level station |
+| `noaa_marine_get_water_level` | Observed water level at four cadences, with extrema, storm-surge residuals where available, and the station's published flood thresholds |
+| `noaa_marine_get_monthly_means` | Verified monthly tidal datums and extremes for a CO-OPS water-level station, with NOAA's published sea-level trend |
 | `noaa_marine_get_currents` | CO-OPS tidal-current predictions: max flood, max ebb, and slack events, or a 6-minute harmonic curve |
-| `noaa_marine_get_conditions` | Latest NDBC buoy conditions: waves, wind, sea-surface and air temperature, pressure |
+| `noaa_marine_get_conditions` | Latest NDBC buoy conditions: waves, wind, sea-surface and air temperature, pressure, optionally with the newest rows of the realtime file |
 | `noaa_marine_get_current_profile` | Observed ocean-current depth profile from an NDBC ADCP buoy |
 | `noaa_marine_get_ocean_observations` | Sub-surface water-column readings (temperature, salinity, oxygen, and more) from an NDBC station |
 
@@ -54,7 +54,7 @@ Everything in the resource except NDBC `owner` is also on `noaa_marine_find_stat
 
 ### Agent skill
 
-The published [noaa-marine-guide](./skills/noaa-marine-guide/SKILL.md) skill carries the gates and conventions the tool descriptions don't: which station serves which tool, why a place-name search misses, the clock and direction differences between CO-OPS and NDBC, and what the server can't answer (forecasts, warnings, past buoy readings). MCP clients read it as `skill://noaa-marine-guide/SKILL.md` through the Skills extension. Plugin installs include it too.
+The published [noaa-marine-guide](./skills/noaa-marine-guide/SKILL.md) skill carries the gates and conventions the tool descriptions don't: which station serves which tool, why a place-name search misses, the clock and direction differences between CO-OPS and NDBC, and what the server can't answer (forecasts, warnings, buoy history beyond the newest rows of the realtime file). MCP clients read it as `skill://noaa-marine-guide/SKILL.md` through the Skills extension. Plugin installs include it too.
 
 ## Capability reference
 
@@ -70,7 +70,8 @@ The published [noaa-marine-guide](./skills/noaa-marine-guide/SKILL.md) skill car
 
 - `interval` `hilo` (default) or `6min`, up to 365 days; ten datums (MLLW, MHHW, MHW, MTL, MSL, MLW, DTL, NAVD, STND, CRD), `time_zone` (`lst_ldt`, `gmt`, `lst`), and `units` (`english` feet, `metric` meters)
 - `6min` works at reference stations only: a subordinate station fails as `subordinate_no_6min` naming its reference station, and a Great Lakes station is `no_predictions`, pointing to `noaa_marine_get_water_level`
-- Other failures: `invalid_date_range`, `date_range_exceeded`, `station_not_found`, `datum_unavailable` (its hint names a datum to retry with, never the one just rejected), and `upstream_throttled`, a retryable CO-OPS HTTP 403 that clears in a couple of minutes
+- A `station_id` with no digit is a place name, rejected as `station_name_given` before any CO-OPS request, with a hint to `noaa_marine_find_stations`; `start_date` and `startDate` are accepted for `begin_date`
+- Other failures: `invalid_date_range`, `date_range_exceeded`, `station_not_found` (CO-OPS rejects the ID, or reports no predictions for an ID in none of its tide-prediction, water-level, or historic water-level station lists), `datum_unavailable` (its hint names a datum to retry with, never the one just rejected), and `upstream_throttled`, a retryable CO-OPS HTTP 403 that clears in a couple of minutes
 
 ---
 
@@ -78,7 +79,9 @@ The published [noaa-marine-guide](./skills/noaa-marine-guide/SKILL.md) skill car
 
 - `interval` `6min` (default, 31 days), `hourly` or `high_low` (365 days), or `daily_mean` (3,655 days, Great Lakes only, always in LST; a coastal station is `great_lakes_only`); eleven datums (MLLW, MHHW, MHW, MTL, MSL, MLW, NAVD, STND, IGLD, LWD, CRD)
 - Observations carry `quality` (`p` / `v`, `6min` only), `sigma` (`6min` and `hourly`), and `type` (`H` / `HH` / `L` / `LL`, `high_low` only); slots with no reading are dropped and counted in `gaps_dropped`
-- Paired predictions at the matching cadence (none on `daily_mean`), with `predictions_status` (`empty` / `unavailable`) explaining an empty series; `observed_extremes` reports `max` and `min` with times across the whole matched range, including daily averages on `daily_mean`. On `6min` and `hourly`, `residual_summary` reports `max_surge` and `max_drawdown` across all matched observed/predicted pairs, with `max_surge_at` and `max_drawdown_at` when the respective sign occurs. Failures: `invalid_date_range`, `date_range_exceeded`, `station_not_found`, `datum_unavailable`, `no_gauge`, `future_window` (`begin_date` after the station's current date in the requested `time_zone`), `no_data`, `verified_data_lag` (a coarser-cadence window ending on or after the first day of the prior month, which CO-OPS may not have verified yet), and `upstream_throttled`
+- Paired predictions at the matching cadence (none on `daily_mean`), with `predictions_status` (`empty` / `unavailable`) explaining an empty series; `observed_extremes` reports `max` and `min` with times across the whole matched range, including daily averages on `daily_mean`. On `6min` and `hourly`, `residual_summary` reports `max_surge` and `max_drawdown` across all matched observed/predicted pairs, with `max_surge_at` and `max_drawdown_at` when the respective sign occurs
+- `flood_thresholds` carries whichever of `nos_minor`, `nos_moderate`, `nos_major` (NOAA high-tide-flooding thresholds), `nws_minor`, `nws_moderate`, `nws_major`, and `action` (National Weather Service flood categories) CO-OPS publishes for the station, as heights on the requested datum and in the requested units, at every interval. It comes from one CO-OPS station read, cached per station for 6 hours, made after the observed series succeeds. It is absent, with a notice naming the cause, when CO-OPS publishes none, the station's datums do not place the requested datum (request `STND` to read the levels on the station's own datum), or the read failed (a CO-OPS HTTP 403 notice names the wait)
+- A `station_id` with no digit is rejected as `station_name_given` before any CO-OPS request; `start_date` and `startDate` are accepted for `begin_date`. Failures: `invalid_date_range`, `date_range_exceeded`, `station_not_found`, `datum_unavailable`, `no_gauge`, `future_window` (`begin_date` after the station's current date in the requested `time_zone`), `no_data`, `verified_data_lag` (a coarser-cadence window ending on or after the first day of the prior month, which CO-OPS may not have verified yet), and `upstream_throttled`
 
 ---
 
@@ -86,6 +89,8 @@ The published [noaa-marine-guide](./skills/noaa-marine-guide/SKILL.md) skill car
 
 - Up to 73,000 days per request; eleven datums (MLLW, MHHW, MHW, MTL, MSL, MLW, NAVD, STND, IGLD, LWD, CRD) in `english` feet or `metric` meters; returned months fall within the inclusive local calendar months of `begin_date` and `end_date`
 - One row per month: `highest`, `lowest`, the tidal datums (`mhhw`, `mhw`, `msl`, `mtl`, `mlw`, `mllw`, `dtl`), ranges (`gt`, `mn`, `dhq`, `dlq`), lunitidal intervals in hours (`hwi`, `lwi`), and the `inferred` code verbatim; values CO-OPS leaves blank are omitted, so a Great Lakes station carries only `highest`, `msl`, and `lowest`
+- `noaa_trend` is NOAA's own published linear sea-level trend for the station, fitted to its whole record whatever window was requested: `trend`, `trend_error`, `trend_units`, `start_date`, `end_date`, a `prior_segment` where NOAA split the record at an event such as an earthquake, and NOAA's `annotation`. It is read from the CO-OPS data-products API trend list, requested in the requested unit system and cached per unit system for 6 hours. `trend_units` is NOAA's own label and can differ from the requested units (NOAA currently answers `units=metric` in inches/decade), so read the figures in those units. It is absent, with a notice saying why, when NOAA publishes no trend for the station or the list cannot be read; the months are returned either way
+- A `station_id` with no digit is rejected as `station_name_given` before any CO-OPS request; `start_date` and `startDate` are accepted for `begin_date`
 - Failures: `invalid_date_range`, `date_range_exceeded`, `station_not_found`, `datum_unavailable`, `no_gauge`, `upstream_throttled`, and for an empty window `verified_data_lag` when it ends on or after the first day of the prior month, `no_data` otherwise
 
 ---
@@ -94,7 +99,7 @@ The published [noaa-marine-guide](./skills/noaa-marine-guide/SKILL.md) skill car
 
 - `interval` `MAX_SLACK` (default, up to 365 days) or `6min` (up to 31 days); `bin` picks a depth bin from `bins[]` (CO-OPS chooses the default when omitted); `units` `english` (knots, feet) or `metric` (cm/s, meters)
 - For `6min`, harmonic bins return the curve in `predictions[]`. When CO-OPS answers with max flood, max ebb, and slack events, they appear in `events[]` with `predictions: []` and a notice. Every response echoes `bin` and `depth`; rows carry a `flood` / `ebb` / `slack` `type`, a non-negative `speed`, and as `direction` the station's mean bearing for that flow
-- A bin the station lacks is `bin_unavailable` listing the ones it has; a station CO-OPS won't predict as events returns an empty list with its statement in `notice`, and one with no published predictions is `predictions_unavailable`; also `invalid_date_range`, `date_range_exceeded`, `station_not_found`, `no_predictions`, and `upstream_throttled`
+- A bin the station lacks is `bin_unavailable` listing the ones it has; a station CO-OPS won't predict as events returns an empty list with its statement in `notice`, and one with no published predictions is `predictions_unavailable`; a `station_id` with no digit is rejected as `station_name_given` before any CO-OPS request, and `start_date` and `startDate` are accepted for `begin_date`; also `invalid_date_range`, `date_range_exceeded`, `station_not_found` (including an ID CO-OPS reports no predictions for that the current-predictions catalog does not list), `no_predictions`, and `upstream_throttled`
 
 ---
 
@@ -102,7 +107,9 @@ The published [noaa-marine-guide](./skills/noaa-marine-guide/SKILL.md) skill car
 
 - One NDBC `station_id`; returns wind, waves, sea-surface and air temperature, dew point, and pressure in SI units, except `tide_ft` and `visibility_nmi`
 - A 7-digit CO-OPS station ID also works when NDBC relays that gauge's met sensors under a station of its own: `station_id` is then the NDBC station read, the requested ID comes back as `coops_station_id`, and `notice` names both
-- Every sensor field is nullable; each column block comes from the newest row within 90 minutes that carried it, waves reporting their own `waves_observed_at` and any other older block named in `notice`. Failures: `buoy_not_found` (no observation file and no relay, a relay with no file, or several relays the met flag doesn't settle), `no_sensor_data`
+- Every sensor field is nullable; each column block comes from the newest row within 90 minutes that carried it, waves reporting their own `waves_observed_at` and any other older block named in `notice`
+- `limit` (default 1, clamped to 24 with a notice) adds `recent_observations` above 1, for rules written on consecutive readings: the newest rows of the station's realtime file, newest first, each with its own `observed_at` and the sensor values exactly as that row holds them (`null` where the row reported none, never filled from another row), plus `truncated`, true while the file holds older rows. The top-level fields are the same at any `limit`
+- Failures: `buoy_not_found` (no observation file and no relay, a relay with no file, or several relays the met flag doesn't settle), `no_sensor_data`
 
 ---
 
@@ -131,8 +138,9 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 CO-OPS / NDBC-specific:
 
-- CO-OPS data and metadata APIs plus the NDBC active-stations catalog and `realtime2` feeds (`.txt`, `.adcp`, `.ocean`), with station catalogs cached in memory for 6 hours; CO-OPS requests carry `application=` from `NOAA_APPLICATION_ID`
+- CO-OPS data, metadata, and data-products APIs plus the NDBC active-stations catalog and `realtime2` feeds (`.txt`, `.adcp`, `.ocean`), with station catalogs, per-station flood thresholds, and NOAA's sea-level trend list cached in memory for 6 hours; CO-OPS requests carry `application=` from `NOAA_APPLICATION_ID`
 - Station IDs belong to one source, with one exception: CO-OPS tide and water-level IDs are numeric (`9447130`), CO-OPS current IDs alphanumeric (`ACT4176`), NDBC IDs mostly 5-character codes (`46041`) with some 7-digit numbers, and only `noaa_marine_get_conditions` reads a CO-OPS ID, through its NDBC relay
+- The four CO-OPS series tools also accept `start_date` and `startDate` for `begin_date`, and reject a `station_id` with no digit (a place name) as `station_name_given` before any CO-OPS request, since every CO-OPS station ID carries a digit
 - CO-OPS tools take `begin_date` / `end_date` as `YYYYMMDD` or `YYYY-MM-DD` and check the calendar and each tool's range ceiling before calling (`invalid_date_range`, `date_range_exceeded`); heights default to MLLW, a datum a station lacks is `datum_unavailable` with a hint naming a datum to retry with, never the rejected one, and a datum failure at a station that has never had a water-level gauge is `no_gauge`. When a water-level or monthly-mean request fails for a window entirely after a confirmed gauge retirement, `no_data` names the removal date and points to nearby gauges
 - CO-OPS verifies `hourly`, `high_low`, `daily_mean`, and monthly means once a month, for the prior month. When a recent `hourly`, `daily_mean`, or monthly series ends early, `notice` names the last available observation or month and says later data may still await verification
 - CO-OPS answers a burst of requests with HTTP 403 for about two minutes; the CO-OPS data tools report it as a retryable `upstream_throttled` whose recovery names the wait
@@ -177,7 +185,7 @@ No API key: NOAA CO-OPS and NDBC are open data sources. For Docker or a source b
 | Variable | Description | Default |
 |:---------|:------------|:--------|
 | `NOAA_APPLICATION_ID` | Courtesy identifier sent as `application=` on CO-OPS requests. | `noaa-marine-mcp-server` |
-| `NOAA_CLAMP_LIMITS` | Clamp a `limit` above its cap (1,000 series rows, 200 stations) to the cap with a notice. `false` enforces each cap as a schema maximum. | `true` |
+| `NOAA_CLAMP_LIMITS` | Clamp a `limit` above its cap (1,000 series rows, 200 stations, 24 conditions rows) to the cap with a notice. `false` enforces each cap as a schema maximum. | `true` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
 | `MCP_HTTP_HOST` | HTTP bind address. | `127.0.0.1` |
@@ -189,8 +197,15 @@ No API key: NOAA CO-OPS and NDBC are open data sources. For Docker or a source b
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP base URL; traces and metrics export to `/v1/traces` and `/v1/metrics` under it. | — |
 | `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | Opt-in OTLP log export endpoint; the base URL never enables it. | — |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for the full list of optional overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 
@@ -238,7 +253,7 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 |:-----|:--------|
 | `src/index.ts` | `createApp()` entry point: registers the tools and resource, initializes services. |
 | `src/config/` | `NOAA_APPLICATION_ID` and `NOAA_CLAMP_LIMITS` env var parsing with Zod. |
-| `src/services/coops/` | CO-OPS client: station catalog cache, data fetch, error classification, date-range validation, row paging, state resolution. |
+| `src/services/coops/` | CO-OPS client: station catalog cache, data fetch, flood-threshold read, sea-level trend list, error classification, date-range validation, row paging, state resolution. |
 | `src/services/ndbc/` | NDBC service: active-stations XML and `realtime2` feed parsers. |
 | `src/services/geo.ts` | Haversine distance for proximity search and state resolution. |
 | `src/mcp-server/tools/definitions/` | Eight tool definitions (`*.tool.ts`). |
