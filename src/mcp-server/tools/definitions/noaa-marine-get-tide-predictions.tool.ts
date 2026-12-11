@@ -231,11 +231,14 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
     // decides whether CO-OPS can answer a 6-minute request at all — it rejects a subordinate
     // station's with the same message an unaccepted datum produces, so the failure text alone
     // cannot separate the two. Read it before spending the data call. Best-effort, as ever:
-    // a catalog that could not be read falls through to CO-OPS rather than blocking.
+    // a catalog that could not be read falls through to CO-OPS rather than blocking. Matched in
+    // any letter case, as on get_currents, so a cataloged alphanumeric ID sent in another case
+    // (`twc1165`) is neither missed by the subordinate check nor reported unknown below.
     const [tideStations] = await Promise.allSettled([svc.getStations('tidepredictions', ctx)]);
+    const requestedId = input.station_id.toUpperCase();
     const stationMeta =
       tideStations.status === 'fulfilled'
-        ? tideStations.value.find((s) => s.id === input.station_id)
+        ? tideStations.value.find((s) => s.id.toUpperCase() === requestedId)
         : undefined;
 
     if (input.interval === '6min' && isSubordinateTideStation(stationMeta?.type)) {

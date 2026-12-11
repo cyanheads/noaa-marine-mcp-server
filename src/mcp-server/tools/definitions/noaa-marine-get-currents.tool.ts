@@ -339,9 +339,12 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       ),
     ]);
 
+    // Matched in any letter case, as CO-OPS reads a current ID (`act4176` answers as ACT4176), so
+    // a cataloged station sent in another case is never reported unknown below.
+    const requestedId = input.station_id.toUpperCase();
     const stationMeta =
       currentStations.status === 'fulfilled'
-        ? currentStations.value.find((s) => s.id === input.station_id)
+        ? currentStations.value.find((s) => s.id.toUpperCase() === requestedId)
         : undefined;
 
     if (predResult.status === 'rejected') {
@@ -379,15 +382,9 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
            * sentence for an ID it does not know at all. The catalog read above separates them:
            * an ID the catalog was read without is unknown. A cataloged ID came from the
            * discovery tool, so its recovery must not send the caller back to re-check it, and an
-           * unread catalog cannot rule the ID out, so it keeps the coverage answer too. Membership
-           * ignores letter case, as CO-OPS does when it reads a current ID (`act4176` answers as
-           * ACT4176), so a cataloged station sent in another case is not reported unknown.
+           * unread catalog cannot rule the ID out, so it keeps the coverage answer too.
            */
-          const requested = input.station_id.toUpperCase();
-          const cataloged =
-            currentStations.status === 'fulfilled' &&
-            currentStations.value.some((s) => s.id.toUpperCase() === requested);
-          if (currentStations.status === 'fulfilled' && !cataloged) {
+          if (currentStations.status === 'fulfilled' && !stationMeta) {
             throw ctx.fail(
               'station_not_found',
               `CO-OPS publishes no current predictions for station ${input.station_id}, which is not in its current-predictions catalog.`,
@@ -395,7 +392,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
           }
           throw ctx.fail(
             'predictions_unavailable',
-            cataloged
+            stationMeta
               ? `CO-OPS publishes no current predictions for station ${input.station_id}, though it is in the current-predictions catalog.`
               : `CO-OPS publishes no current predictions for station ${input.station_id}.`,
           );

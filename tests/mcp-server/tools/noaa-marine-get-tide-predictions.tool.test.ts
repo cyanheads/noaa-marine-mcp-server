@@ -217,6 +217,16 @@ describe('noaaMarineGetTidePredictions', () => {
     const CATALOGS: Record<string, unknown[]> = {
       tidepredictions: [
         { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, state: 'WA', type: 'R' },
+        // A tide station with an alphanumeric ID, which a caller can send in another letter case.
+        {
+          id: 'TWC1165',
+          name: 'Peavine Pass',
+          lat: 48.6,
+          lng: -122.8,
+          state: '',
+          type: 'S',
+          reference_id: '9444900',
+        },
       ],
       waterlevels: [
         { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, state: 'WA' },
@@ -372,6 +382,23 @@ describe('noaaMarineGetTidePredictions', () => {
         const { error } = result.structuredContent as Envelope;
 
         expect(error.data?.reason).toBe('datum_unavailable');
+        expect(callsTo(http, 'catalog').map((url) => url.searchParams.get('type'))).toEqual([
+          'tidepredictions',
+        ]);
+        expect(callsTo(http, 'details')).toHaveLength(0);
+      } finally {
+        http.restore();
+      }
+    });
+
+    it('reads a cataloged ID sent in another letter case as listed, never as unknown', async () => {
+      const http = upstream();
+      try {
+        const result = await run('twc1165', 'MHHW');
+        const { error } = result.structuredContent as Envelope;
+
+        expect(error.data?.reason).toBe('datum_unavailable');
+        expect(error.message).toBe('Station twc1165 does not carry datum MHHW.');
         expect(callsTo(http, 'catalog').map((url) => url.searchParams.get('type'))).toEqual([
           'tidepredictions',
         ]);
