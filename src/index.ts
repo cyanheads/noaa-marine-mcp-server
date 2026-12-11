@@ -22,6 +22,7 @@ await createApp({
   name: 'noaa-marine-mcp-server',
   title: 'noaa-marine-mcp-server',
   sessionMode: 'stateless',
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   tools: [
     noaaMarineFindStations,
     noaaMarineGetTidePredictions,
