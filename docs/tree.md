@@ -1,6 +1,6 @@
 # noaa-marine-mcp-server - Directory Structure
 
-Generated on: 2026-12-11 10:41:35
+Generated on: 2026-12-26 14:20:29
 
 ```text
 noaa-marine-mcp-server/
@@ -245,6 +245,7 @@ noaa-marine-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

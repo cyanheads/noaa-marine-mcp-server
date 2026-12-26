@@ -163,9 +163,7 @@ const toSensorFields = (v: NdbcSensorValues) => ({
 
 /** A realtime read the handler branches on: an observation, no file, or a file with every sensor MM. */
 type ObservationRead =
-  | { kind: 'read'; obs: NdbcObservation }
-  | { kind: 'missing' }
-  | { kind: 'no_sensor_data' };
+  { kind: 'read'; obs: NdbcObservation } | { kind: 'missing' } | { kind: 'no_sensor_data' };
 
 /**
  * Read a station's realtime file, with up to `rowCount` of its newest rows. Both NotFound
