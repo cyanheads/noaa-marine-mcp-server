@@ -4,7 +4,7 @@ description: Gates and conventions for the noaa_marine_* tools (NOAA CO-OPS tide
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.3"
+  version: "1.4"
 ---
 
 ## Scope
@@ -21,7 +21,7 @@ Reach elsewhere for:
 
 | ID shape | Source | Read by |
 |:--|:--|:--|
-| Numeric, e.g. `9447130` | CO-OPS tide or water-level station | `capabilities` decides: `tide` → tide predictions; `water_level` → water level and monthly means |
+| Numeric, e.g. `9447130`, or alphanumeric for some tide stations, e.g. `TWC1165` | CO-OPS tide or water-level station | `capabilities` decides: `tide` → tide predictions; `water_level` → water level and monthly means |
 | Alphanumeric, e.g. `PUG1515`, plus a bin number | CO-OPS current station | `noaa_marine_get_currents`, with `bin` taken from that station's `bins[]` |
 | Mostly 5 characters, e.g. `46041`, `FRDW1`; some are 7-digit numbers | NDBC station | `capabilities` identifies candidate feeds: `met` → conditions; `current_profile` → current profile; `water_quality` → ocean observations. A flagged feed may be unavailable |
 
@@ -48,7 +48,7 @@ Reach elsewhere for:
 
 **Trip plan at a named harbor.** Resolve the harbor to coordinates (Gate 1), then run one proximity search per need, each narrowed by `types`:
 
-1. `tide` → `noaa_marine_get_tide_predictions` (hilo).
+1. `tide` → `noaa_marine_get_tide_predictions`. Use `hilo` for the extremes. For heights between them, check `prediction_class` first. A `reference` station serves `hourly` and `6min`. For a `subordinate` station, check `reference_id`. If it is missing or repeats the station’s own ID, search nearby for a `reference` station. Keep its curve separate from the local highs and lows.
 2. `current` → `noaa_marine_get_currents` (MAX_SLACK).
 3. `source: "ndbc"` with `met` → `noaa_marine_get_conditions`.
 
@@ -56,7 +56,7 @@ Present all results on one clock (Gate 5) and in one unit system.
 
 **Slack water or a bar crossing.** A MAX_SLACK slack event marks the predicted instant of slack. Its speed is absent or a small residual (a few hundredths of a knot, more visible in metric). One flow can show several maximum events in a row between two slacks. To find how long the current stays weak around a slack, read the `6min` curve for a harmonic bin. If CO-OPS returns `events[]`, empty `predictions[]`, and a notice, those rows give event times and any event speeds CO-OPS publishes. They cannot establish how long the water stays slack. `MAX_SLACK` accepts up to 365 days and `6min` up to 31. Pair the timing with the nearest offshore buoy's wave height and period, then apply Gate 4.
 
-**Storm surge.** Pick a `water_level` station (Gate 2) and call `noaa_marine_get_water_level` at `6min` or `hourly`. Those are the two intervals that report `residual_summary`. CO-OPS publishes `hourly` after monthly verification. For a storm in progress or a recent one, use `6min`. If a successful `hourly` response names a last available observation before the requested end, report that coverage limit. Later data may still await verification. Read `observed_extremes` for the highest and lowest observed water levels and their times. In `residual_summary`, `max_surge` is the largest amount the observed level rose above prediction, and `max_surge_at` gives its time when a positive residual occurred. Request MHHW to read the observed heights as water above typical high tide. For "did it reach flood stage", compare `observed_extremes.max` with `flood_thresholds`, which comes back on the requested datum and units.
+**Storm surge.** Pick a `water_level` station (Gate 2) and call `noaa_marine_get_water_level` at `6min` or `hourly`. Those are the two intervals that report `residual_summary`. CO-OPS publishes hourly observations after monthly verification. Hourly tide predictions do not have that delay. For a storm in progress or a recent one, use `6min`. If a successful `hourly` response names a last available observation before the requested end, report that coverage limit. Later data may still await verification. Read `observed_extremes` for the highest and lowest observed water levels and their times. In `residual_summary`, `max_surge` is the largest amount the observed level rose above prediction, and `max_surge_at` gives its time when a positive residual occurred. Request MHHW to read the observed heights as water above typical high tide. For "did it reach flood stage", compare `observed_extremes.max` with `flood_thresholds`, which comes back on the requested datum and units.
 
 **Long-term sea level.** Call `noaa_marine_get_monthly_means` over decades, raising `limit` (up to 1,000) to read them in one call rather than walking 24-month pages with `next_offset`. Keep the datum and units the same on every page. Check the notice for a recent series that ends before the final requested month. For NOAA's own trend, read `noaa_trend`: `trend ± trend_error` in `trend_units`, fitted to `start_date` to `end_date` of the station's whole record whatever window you requested, with `prior_segment` for the part before an event such as an earthquake. Read the figures in `trend_units`, NOAA's own label, which can differ from the `units` you requested, and never convert between unit systems. It is absent, with a notice, when NOAA publishes no trend for the station or its list could not be read. For a trend over a window of your own, fit `msl` yourself and state the span you used.
 

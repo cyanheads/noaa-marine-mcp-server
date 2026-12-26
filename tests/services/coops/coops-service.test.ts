@@ -83,6 +83,34 @@ const CURRENT_PARAMS = {
   interval: 'MAX_SLACK',
 };
 
+describe('CoopsService.fetchTidePredictions', () => {
+  it.each([
+    ['hilo', 'hilo'],
+    ['6min', '6'],
+    ['hourly', 'h'],
+  ] as const)('sends %s to the predictions endpoint as %s', async (interval, expected) => {
+    setup();
+    const http = mockDatagetter(Response.json({ predictions: [] }));
+    http.install();
+    onTestFinished(() => http.restore());
+    await getCoopsService().fetchTidePredictions(
+      {
+        station: '9447130',
+        begin_date: '20261216',
+        end_date: '20261216',
+        datum: 'MLLW',
+        time_zone: 'lst_ldt',
+        units: 'english',
+        interval,
+      },
+      createMockContext(),
+    );
+    const [request] = callsTo(http, 'data');
+    expect(request?.searchParams.get('product')).toBe('predictions');
+    expect(request?.searchParams.get('interval')).toBe(expected);
+  });
+});
+
 describe('CoopsService.fetchCurrentPredictions', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -244,7 +272,7 @@ describe('CoopsService datum classification', () => {
     units: 'english',
   };
 
-  const PRED_PARAMS = { ...WL_PARAMS, station: '9447130', interval: 'hilo' };
+  const PRED_PARAMS = { ...WL_PARAMS, station: '9447130', interval: 'hilo' as const };
 
   const WL_ROWS = [
     { t: '2026-09-16 00:00', v: '8.23', s: '0.01', f: '0,0,0,0', q: 'p' },

@@ -1,5 +1,5 @@
 /**
- * @fileoverview noaa_marine_get_tide_predictions tool — high/low tide predictions from CO-OPS.
+ * @fileoverview CO-OPS high/low tide events and hourly or six-minute predictions.
  * @module mcp-server/tools/definitions/noaa-marine-get-tide-predictions.tool
  */
 
@@ -10,12 +10,12 @@ import { clampLimit, limitSchema, offsetSchema } from '@/mcp-server/tools/limit-
 import { stationNameGuard } from '@/mcp-server/tools/station-name-guard.js';
 import { getCoopsService, isCoopsBodyError } from '@/services/coops/coops-service.js';
 import { COOPS_DATE_FORM, validateCoopsDateRange } from '@/services/coops/date-range.js';
-import { isSubordinateTideStation } from '@/services/coops/prediction-class.js';
+import { tidePredictionClass } from '@/services/coops/prediction-class.js';
 import { pageDisclosure, pageNotice, pageRows } from '@/services/coops/row-page.js';
 
 export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictions', {
   title: 'Get Tide Predictions',
-  description: `High and low tide predictions for a CO-OPS tide station over a date range. The default hilo interval returns the time, height, and tide type (H for high, L for low) of each event, while the 6-minute interval returns the detailed tide curve. Most tide stations are subordinate — CO-OPS derives their high and low events as offsets from a reference station and publishes no 6-minute curve for them — so interval="6min" reaches only a reference station, and a subordinate station comes back as subordinate_no_6min naming the reference station to ask instead; the prediction_class on a noaa_marine_find_stations tide row says which kind a station is before the call. Datum defaults to MLLW, mean lower low water, the standard for US nautical charts, and the date range is limited to 1 year per request. Each call returns up to limit predictions starting at offset; when the range matched more, rows_matched, rows_returned, and next_offset report how much matched and which offset reaches the rest, so a year of events is read by walking offset rather than by splitting the range. Use noaa_marine_find_stations first to resolve a station name or location to a numeric station ID.`,
+  description: `Tide predictions for a CO-OPS station. The default hilo interval returns the time, height, and type (H for high, L for low) of each event. Reference stations also serve hourly and 6-minute curves. Most tide stations are subordinate and publish only high and low events derived from a reference station. An hourly or 6min request there returns subordinate_no_hourly or subordinate_no_6min and names the reference station when known. Use noaa_marine_find_stations to resolve a station name or location to an ID and check prediction_class. Datum defaults to MLLW, mean lower low water, the standard for US nautical charts. Dates can be up to 365 days apart. Each call returns up to limit predictions starting at offset. For a longer series, rows_matched and rows_returned give the counts and next_offset reaches the next page without splitting the date range.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -23,7 +23,7 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
       .string()
       .regex(/^[A-Za-z0-9_-]{1,20}$/)
       .describe(
-        'CO-OPS tide station ID (numeric, e.g. "9447130" for Seattle). Obtain from noaa_marine_find_stations with types=["tide"].',
+        'CO-OPS tide station ID (numeric or alphanumeric, e.g. "9447130" for Seattle). Obtain from noaa_marine_find_stations with types=["tide"].',
       ),
     begin_date: z
       .string()
@@ -50,10 +50,18 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
       .default('english')
       .describe('Unit system for heights: english = feet; metric = meters.'),
     interval: z
-      .enum(['hilo', '6min'])
-      .default('hilo')
+      .preprocess(
+        (value) => {
+          if (value === 60) return '60';
+          if (typeof value !== 'string') return value;
+          const interval = value.trim().toLowerCase();
+          return interval === '60min' || interval === '1h' ? 'hourly' : interval;
+        },
+        z.enum(['hilo', '6min', 'hourly', 'h', '60']).default('hilo'),
+      )
+      .transform((interval) => (interval === 'h' || interval === '60' ? 'hourly' : interval))
       .describe(
-        'Prediction interval: hilo (default) returns only high and low tide events; 6min returns a continuous prediction curve at 6-minute intervals, and is served only by a reference station — a subordinate station has no 6-minute curve.',
+        'hilo (default) returns high and low events. At reference stations, hourly (also h or 60) returns hourly heights and 6min returns heights every six minutes.',
       ),
     offset: offsetSchema(
       'Row offset into the matched prediction series, for reading a range longer than one page. 0 (default) starts at the first row; pass the next_offset from a previous call to continue. An offset past the last row returns an empty page rather than an error.',
@@ -97,7 +105,7 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
               .optional()
               .describe('Tide type: H = high tide, L = low tide (only present for hilo interval).'),
           })
-          .describe('A single tide prediction event.'),
+          .describe('A predicted height at an event or a sample time.'),
       )
       .describe(
         'Tide predictions for the requested date range — up to limit rows starting at offset, and the whole series when it fits one page. rows_matched and next_offset report what a page left behind.',
@@ -191,6 +199,12 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
         'Call again with interval="hilo" for this station, or request interval="6min" from the reference station its predictions are derived from.',
     },
     {
+      reason: 'subordinate_no_hourly',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'An hourly series was requested for a subordinate tide station, which has only high and low events.',
+      recovery: 'Request interval="hilo" here or interval="hourly" at the reference station.',
+    },
+    {
       reason: 'datum_unavailable',
       code: JsonRpcErrorCode.InvalidParams,
       when: 'The station does not carry the requested datum — NAVD reads only where the station has an NAVD88 tie, and CRD only on the Columbia River.',
@@ -231,14 +245,11 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
 
     const svc = getCoopsService();
 
-    // The catalog row carries both the display name and the prediction class, and the class
-    // decides whether CO-OPS can answer a 6-minute request at all — it rejects a subordinate
-    // station's with the same message an unaccepted datum produces, so the failure text alone
-    // cannot separate the two. Read it before spending the data call. Best-effort, as ever:
-    // a catalog that could not be read falls through to CO-OPS rather than blocking. Matched in
-    // any letter case, but CO-OPS reads a tide ID case-sensitively (`twc1165` is "not a valid
-    // station" where `TWC1165` answers), so a cataloged ID is sent and echoed as the catalog
-    // spells it.
+    /**
+     * CO-OPS uses the same refusal for a subordinate curve and a missing datum. Check
+     * the class first, but still try the data endpoint if the catalog is unavailable.
+     * Match IDs in any case and send the catalog spelling (CO-OPS requires TWC1165).
+     */
     const [tideStations] = await Promise.allSettled([svc.getStations('tidepredictions', ctx)]);
     const requestedId = input.station_id.toUpperCase();
     const stationMeta =
@@ -247,18 +258,21 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
         : undefined;
     const stationId = stationMeta?.id ?? input.station_id;
 
-    if (input.interval === '6min' && isSubordinateTideStation(stationMeta?.type)) {
+    const predictionClass = tidePredictionClass(stationMeta?.type);
+    if (input.interval !== 'hilo' && predictionClass === 'subordinate') {
       const referenceId = stationMeta?.reference_id;
+      // Some subordinate rows list their own ID as the reference (Malakal Harbor).
+      const hasReference = referenceId && referenceId.toUpperCase() !== requestedId;
+      const hourly = input.interval === 'hourly';
+      const cadence = hourly ? 'hourly' : '6-minute';
       throw ctx.fail(
-        'subordinate_no_6min',
-        `Station ${input.station_id} is a subordinate tide station — CO-OPS derives its high and low events from a reference station and publishes no 6-minute curve for it.`,
+        hourly ? 'subordinate_no_hourly' : 'subordinate_no_6min',
+        `Station ${input.station_id} is a subordinate tide station — CO-OPS derives its high and low events from a reference station and publishes no ${cadence} curve for it.`,
         {
-          // The station and its reference station are runtime context, so the hint names them
-          // rather than resolving the contract's generic wording.
           recovery: {
-            hint: referenceId
-              ? `Retry with interval="hilo" for ${input.station_id}, or request interval="6min" from its reference station ${referenceId}.`
-              : `Retry with interval="hilo" for ${input.station_id} — no 6-minute curve exists for a subordinate station.`,
+            hint: hasReference
+              ? `Retry with interval="hilo" for ${input.station_id}, or request interval="${input.interval}" from its reference station ${referenceId}.`
+              : 'No distinct reference is listed. Try interval="hilo" with datum="MLLW" for local events if available. For a curve, use noaa_marine_find_stations with types=["tide"] and choose a nearby station with prediction_class="reference".',
           },
         },
       );
@@ -302,6 +316,22 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
       };
       // CO-OPS body-level errors carry a typed coopsReason — map to contract reasons.
       if (isCoopsBodyError(err)) {
+        if (
+          err.ambiguousPrediction &&
+          input.interval !== 'hilo' &&
+          predictionClass !== 'reference'
+        ) {
+          await failIfUnknownStation();
+          throw ctx.fail(
+            'no_predictions',
+            `CO-OPS returned no predictions for ${input.station_id}. Its prediction class is unknown, so the interval and datum could not be confirmed.`,
+            {
+              recovery: {
+                hint: 'Retry with interval="hilo" and datum="MLLW", or use noaa_marine_find_stations to find a reference station for the curve.',
+              },
+            },
+          );
+        }
         if (err.coopsReason === 'datum_unavailable') {
           await failIfUnknownStation();
           // The retry never names the datum CO-OPS just rejected, MLLW included.

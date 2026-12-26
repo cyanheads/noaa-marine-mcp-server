@@ -8,7 +8,7 @@
  * uses R (reference) and S (subordinate); `currentpredictions` uses H (harmonic),
  * S (subordinate) and W (weak and variable). The letter decides what a station can
  * answer — a subordinate tide station publishes high and low events only, with no
- * 6-minute curve — so it is decoded once here and read identically everywhere.
+ * hourly or 6-minute curve — so it is decoded once here and read identically everywhere.
  *
  * Subordinate tide stations publish only high and low events. Subordinate current bins
  * publish max/slack events, including when the request asks for a 6-minute curve.
@@ -42,9 +42,4 @@ export function tidePredictionClass(code: string | undefined): string | undefine
 export function currentPredictionClass(code: string | undefined): string | undefined {
   if (!code) return undefined;
   return CURRENT_CLASSES[code] ?? code;
-}
-
-/** True when a `tidepredictions` row is subordinate, and so publishes no 6-minute curve. */
-export function isSubordinateTideStation(code: string | undefined): boolean {
-  return tidePredictionClass(code) === 'subordinate';
 }

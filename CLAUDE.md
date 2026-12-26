@@ -2,9 +2,9 @@
 
 **Server:** noaa-marine-mcp-server
 **Version:** 0.7.3
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.26`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.4.0 (resolved 2.4.0; protocol revisions 2026-07-28 and 2025-*)
+**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0 (resolved 2.6.0; protocol revisions 2026-07-28 and 2025-*)
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -55,11 +55,11 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
   description: 'High/low tide predictions for a CO-OPS tide station over a date range.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    station_id: z.string().describe('CO-OPS station ID (numeric, e.g. 9447130). Use noaa_marine_find_stations first.'),
+    station_id: z.string().describe('CO-OPS station ID (numeric or alphanumeric, e.g. 9447130). Use noaa_marine_find_stations first.'),
     begin_date: z.string().describe('Start date YYYYMMDD'),
     end_date: z.string().describe('End date YYYYMMDD'),
     datum: z.enum(['MLLW','MHHW','MHW','MTL','MSL','MLW','DTL','NAVD','STND','CRD']).default('MLLW').describe('Tidal datum. MLLW = US nautical chart datum (default).'),
-    interval: z.enum(['hilo','6min']).default('hilo').describe('hilo returns high/low events. 6min returns a continuous curve at reference stations.'),
+    interval: z.enum(['hilo','6min','hourly','h','60']).default('hilo').describe('hilo returns high/low events. Reference stations also serve hourly (h or 60) and 6min curves.'),
   }),
   output: z.object({
     station_id: z.string().describe('Station ID echoed for chaining'),

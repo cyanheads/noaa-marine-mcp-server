@@ -37,6 +37,8 @@ import type {
   CoopsStationType,
 } from './types.js';
 
+const TIDE_INTERVALS = { hilo: 'hilo', '6min': '6', hourly: 'h' } as const;
+
 /**
  * The failure CO-OPS described, decoded from its message text.
  *
@@ -72,13 +74,20 @@ export class CoopsBodyError extends McpError {
   /** Bin numbers CO-OPS named in an `Available bin number of …` rejection, in its order. */
   readonly availableBins?: number[];
   readonly coopsReason: CoopsReason;
+  /** CO-OPS used the same wording for an unsupported curve and a missing datum. */
+  readonly ambiguousPrediction: boolean;
   /** Maximum date span in days, when CO-OPS states it in a range rejection. */
   readonly maxDays?: number;
 
   constructor(
     coopsReason: CoopsReason,
     message: string,
-    options?: { availableBins?: number[]; cause?: unknown; maxDays?: number },
+    options?: {
+      ambiguousPrediction?: boolean;
+      availableBins?: number[];
+      cause?: unknown;
+      maxDays?: number;
+    },
   ) {
     // retryable: false — deterministic domain errors should not be retried.
     super(
@@ -93,6 +102,7 @@ export class CoopsBodyError extends McpError {
       options?.cause !== undefined ? { cause: options.cause } : undefined,
     );
     this.coopsReason = coopsReason;
+    this.ambiguousPrediction = options?.ambiguousPrediction === true;
     if (options?.availableBins) this.availableBins = options.availableBins;
     if (options?.maxDays !== undefined) this.maxDays = options.maxDays;
   }
@@ -137,7 +147,14 @@ const DATUM_MISSING_PATTERN =
 function classifyCoopsMessage(
   message: string,
   requestedDatum?: string,
-): { availableBins?: number[]; maxDays?: number; reason: CoopsReason } | undefined {
+):
+  | {
+      ambiguousPrediction?: boolean;
+      availableBins?: number[];
+      maxDays?: number;
+      reason: CoopsReason;
+    }
+  | undefined {
   const lower = message.toLowerCase();
 
   if (lower.includes('range limit exceeded')) {
@@ -180,12 +197,12 @@ function classifyCoopsMessage(
   /*
    * The one ambiguous message. `No Predictions data was found. Please make sure the Datum input
    * is valid.` is byte-identical for a datum the station does not carry and for a subordinate
-   * station's 6-minute request. The subordinate arm is refused from the catalog class before the
-   * upstream call is spent, so a request that reaches this point and did not ask for MLLW — the
-   * plane every prediction station carries — is the datum arm.
+   * station's hourly or 6-minute request. Only the caller knows whether a successful
+   * catalog lookup ruled out the latter.
    */
   if (lower.includes('make sure the datum input is valid')) {
     return {
+      ambiguousPrediction: true,
       reason: requestedDatum && requestedDatum !== 'MLLW' ? 'datum_unavailable' : 'no_predictions',
     };
   }
@@ -450,14 +467,11 @@ export interface StationFloodData {
  * HTTP 403 CO-OPS sends while it throttles this address.
  */
 export type StationFloodRead =
-  | { kind: 'read'; data: StationFloodData }
-  | { kind: 'failed'; throttled: boolean };
+  { kind: 'read'; data: StationFloodData } | { kind: 'failed'; throttled: boolean };
 
 /** Where a datum's zero sits in a station record. */
 type DatumPlane =
-  | { kind: 'listed'; name: string }
-  | { kind: 'station' }
-  | { kind: 'great_lakes_station' };
+  { kind: 'listed'; name: string } | { kind: 'station' } | { kind: 'great_lakes_station' };
 
 /**
  * Each water-level datum's place in a station record. CO-OPS states flood levels on the station
@@ -738,14 +752,12 @@ export class CoopsService {
       datum: string;
       time_zone: string;
       units: string;
-      interval: string;
+      interval: keyof typeof TIDE_INTERVALS;
     },
     ctx: Context,
   ): Promise<{ predictions: CoopsPredictionRow[]; stationName: string }> {
     return await withRetry(
       async () => {
-        // CO-OPS predictions API accepts "6" not "6min"; translate the user-facing enum.
-        const apiInterval = params.interval === '6min' ? '6' : params.interval;
         const url = this.buildDataUrl({
           station: params.station,
           product: 'predictions',
@@ -754,7 +766,7 @@ export class CoopsService {
           datum: params.datum,
           time_zone: params.time_zone,
           units: params.units,
-          interval: apiInterval,
+          interval: TIDE_INTERVALS[params.interval],
           format: 'json',
         });
         const response = await fetchWithTimeout(url, 20_000, ctx, {

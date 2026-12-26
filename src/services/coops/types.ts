@@ -31,7 +31,7 @@ export interface CoopsStation {
    */
   observedst?: boolean;
   /**
-   * The reference station a subordinate tide station derives its offsets from.
+   * The catalog's reference ID. A subordinate can list itself, which gives no separate reference.
    * `tidepredictions` rows only, and an empty string on a reference station.
    */
   reference_id?: string;
@@ -171,7 +171,4 @@ export interface CoopsStationListResponse {
  * neither has never had a water-level gauge.
  */
 export type CoopsStationType =
-  | 'tidepredictions'
-  | 'currentpredictions'
-  | 'waterlevels'
-  | 'historicwl';
+  'tidepredictions' | 'currentpredictions' | 'waterlevels' | 'historicwl';

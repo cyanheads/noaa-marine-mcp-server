@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.7.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/noaa-marine-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/noaa-marine-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/noaa-marine-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.7.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/noaa-marine-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/noaa-marine-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/noaa-marine-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -36,7 +36,7 @@ US tides, currents, water levels, and buoy observations from NOAA CO-OPS and NDB
 | Tool | Description |
 |:-----|:------------|
 | `noaa_marine_find_stations` | Find CO-OPS tide, water-level, and current stations and NDBC buoys by location, name, ID, state, or capability |
-| `noaa_marine_get_tide_predictions` | High/low tide predictions or a 6-minute curve for a CO-OPS tide station |
+| `noaa_marine_get_tide_predictions` | High/low events, hourly heights or a 6-minute curve for a CO-OPS tide station |
 | `noaa_marine_get_water_level` | Observed water level at four cadences, with extrema, storm-surge residuals where available, and the station's published flood thresholds |
 | `noaa_marine_get_monthly_means` | Verified monthly tidal datums and extremes for a CO-OPS water-level station, with NOAA's published sea-level trend |
 | `noaa_marine_get_currents` | CO-OPS tidal-current predictions: max flood, max ebb, and slack events, or a 6-minute harmonic curve |
@@ -68,8 +68,8 @@ The published [noaa-marine-guide](./skills/noaa-marine-guide/SKILL.md) skill car
 
 ### `noaa_marine_get_tide_predictions` <sub>tool</sub>
 
-- `interval` `hilo` (default) or `6min`, up to 365 days; ten datums (MLLW, MHHW, MHW, MTL, MSL, MLW, DTL, NAVD, STND, CRD), `time_zone` (`lst_ldt`, `gmt`, `lst`), and `units` (`english` feet, `metric` meters)
-- `6min` works at reference stations only: a subordinate station fails as `subordinate_no_6min` naming its reference station, and a Great Lakes station is `no_predictions`, pointing to `noaa_marine_get_water_level`
+- `interval` accepts `hilo` (default), `hourly` (also `h` or `60`) or `6min`. Dates can be up to 365 days apart. Choose from ten datums (MLLW, MHHW, MHW, MTL, MSL, MLW, DTL, NAVD, STND, CRD), `time_zone` (`lst_ldt`, `gmt`, `lst`), and `units` (`english` feet, `metric` meters)
+- Reference stations serve all three intervals. Subordinate stations serve only `hilo`. `subordinate_no_hourly` and `subordinate_no_6min` name the reference station when NOAA lists a different ID. If `reference_id` repeats the station ID, search for a nearby `reference` station. Great Lakes stations return `no_predictions` and point to `noaa_marine_get_water_level`
 - A `station_id` with no digit is a place name, rejected as `station_name_given` before any CO-OPS request, with a hint to `noaa_marine_find_stations`; `start_date` and `startDate` are accepted for `begin_date`
 - Other failures: `invalid_date_range`, `date_range_exceeded`, `station_not_found` (CO-OPS rejects the ID, or reports no predictions for an ID in none of its tide-prediction, water-level, or historic water-level station lists), `datum_unavailable` (its hint names a datum to retry with, never the one just rejected), and `upstream_throttled`, a retryable CO-OPS HTTP 403 that clears in a couple of minutes
 
@@ -139,10 +139,10 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 CO-OPS / NDBC-specific:
 
 - CO-OPS data, metadata, and data-products APIs plus the NDBC active-stations catalog and `realtime2` feeds (`.txt`, `.adcp`, `.ocean`), with station catalogs, per-station flood thresholds, and NOAA's sea-level trend list cached in memory for 6 hours; CO-OPS requests carry `application=` from `NOAA_APPLICATION_ID`
-- Station IDs belong to one source, with one exception: CO-OPS tide and water-level IDs are numeric (`9447130`), CO-OPS current IDs alphanumeric (`ACT4176`), NDBC IDs mostly 5-character codes (`46041`) with some 7-digit numbers, and only `noaa_marine_get_conditions` reads a CO-OPS ID, through its NDBC relay
+- Station IDs belong to one source, with one exception: CO-OPS tide IDs can be numeric (`9447130`) or alphanumeric (`TWC1165`), water-level IDs are numeric, CO-OPS current IDs alphanumeric (`ACT4176`), NDBC IDs mostly 5-character codes (`46041`) with some 7-digit numbers, and only `noaa_marine_get_conditions` reads a CO-OPS ID, through its NDBC relay
 - The four CO-OPS series tools also accept `start_date` and `startDate` for `begin_date`, and reject a `station_id` with no digit (a place name) as `station_name_given` before any CO-OPS request, since every CO-OPS station ID carries a digit
 - CO-OPS tools take `begin_date` / `end_date` as `YYYYMMDD` or `YYYY-MM-DD` and check the calendar and each tool's range ceiling before calling (`invalid_date_range`, `date_range_exceeded`); heights default to MLLW, a datum a station lacks is `datum_unavailable` with a hint naming a datum to retry with, never the rejected one, and a datum failure at a station that has never had a water-level gauge is `no_gauge`. When a water-level or monthly-mean request fails for a window entirely after a confirmed gauge retirement, `no_data` names the removal date and points to nearby gauges
-- CO-OPS verifies `hourly`, `high_low`, `daily_mean`, and monthly means once a month, for the prior month. When a recent `hourly`, `daily_mean`, or monthly series ends early, `notice` names the last available observation or month and says later data may still await verification
+- CO-OPS verifies water-level observations at `hourly`, `high_low`, `daily_mean`, and monthly means once a month, for the prior month. When a recent `hourly`, `daily_mean`, or monthly series ends early, `notice` names the last available observation or month and says later data may still await verification
 - CO-OPS answers a burst of requests with HTTP 403 for about two minutes; the CO-OPS data tools report it as a retryable `upstream_throttled` whose recovery names the wait
 
 Agent-friendly output:

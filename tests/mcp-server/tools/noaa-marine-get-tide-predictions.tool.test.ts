@@ -6,7 +6,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { noaaMarineGetTidePredictions } from '@/mcp-server/tools/definitions/noaa-marine-get-tide-predictions.tool.js';
 import { CoopsBodyError, initCoopsService } from '@/services/coops/coops-service.js';
 import { type CoopsEndpoint, callsTo, installCoopsFake } from '../../support/coops-http.js';
@@ -465,7 +465,7 @@ describe('noaaMarineGetTidePredictions', () => {
     });
   });
 
-  // --- #26: a subordinate tide station publishes no 6-minute curve ---
+  // A subordinate tide station publishes only high and low events.
 
   /** Hungry Harbor — catalog `type: "S"`, deriving its events from Astoria (Tongue Point). */
   const SUBORDINATE_STATION = {
@@ -620,6 +620,214 @@ describe('noaaMarineGetTidePredictions', () => {
 
     expect(result.predictions).toHaveLength(2);
     expect(result.station_name).toBe('Seattle');
+  });
+
+  describe('hourly predictions', () => {
+    const day = { station_id: '9447130', begin_date: '20261216', end_date: '20261216' };
+    const burton = {
+      ...SUBORDINATE_STATION,
+      id: '9446254',
+      name: 'Burton',
+      reference_id: '9447130',
+    };
+    const curve = [
+      { t: '2026-12-16 00:00', v: '1.435' },
+      { t: '2026-12-16 01:00', v: '1.019' },
+    ];
+
+    function upstream(predictions = curve, stations = [REFERENCE_STATION, burton]) {
+      const http = installCoopsFake((endpoint) =>
+        endpoint === 'catalog' ? Response.json({ stations }) : Response.json({ predictions }),
+      );
+      onTestFinished(() => http.restore());
+      return http;
+    }
+
+    it.each(['hourly', 'h', 'H', '60', 60, ' Hourly ', '60min', '1h'])(
+      'requests hourly heights for %j and renders them without event markers',
+      async (interval) => {
+        const http = upstream();
+        // The public date alias is resolved before the tool's typed input is parsed.
+        const call: Parameters<typeof runToolContract> = [
+          noaaMarineGetTidePredictions,
+          {
+            station_id: '9447130',
+            startDate: '2026-12-16',
+            end_date: '20261216',
+            interval,
+            units: 'metric',
+          },
+        ];
+        const result = await runToolContract(...call);
+        expect(result.structuredContent).toEqual({
+          station_id: '9447130',
+          station_name: 'Seattle',
+          datum: 'MLLW',
+          units: 'metric',
+          predictions: [
+            { time: '2026-12-16 00:00', height: 1.435 },
+            { time: '2026-12-16 01:00', height: 1.019 },
+          ],
+        });
+        expect(result.content).toContainEqual(
+          expect.objectContaining({
+            text: expect.stringContaining('00:00: 1.435 m\n2026-12-16 01:00: 1.019 m'),
+          }),
+        );
+        expect(callsTo(http, 'data').map((url) => url.searchParams.get('interval'))).toEqual(['h']);
+      },
+    );
+
+    it.each(['hourly', 'h', '60'])(
+      'guides %s to the reference station without fetching predictions',
+      async (interval) => {
+        const http = upstream();
+        const result = await runToolContract(noaaMarineGetTidePredictions, {
+          ...day,
+          station_id: '9446254',
+          interval,
+        });
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.InvalidParams,
+            data: {
+              reason: 'subordinate_no_hourly',
+              recovery: { hint: expect.stringMatching(/hilo.*9446254.*hourly.*9447130/) },
+            },
+          },
+        });
+        expect(JSON.stringify(result.content)).toMatch(/hilo.*9446254.*hourly.*9447130/);
+        expect(callsTo(http, 'data')).toHaveLength(0);
+      },
+    );
+
+    it.each([
+      ['1841275', '1841275', 'hourly'],
+      ['1841275', '1841275', '6min'],
+      ['TWC1165', 'twc1165', 'h'],
+    ])('does not send %s back to itself (%s) for %s', async (id, reference, interval) => {
+      const http = upstream(curve, [{ ...burton, id, reference_id: reference }]);
+      const result = await runToolContract(noaaMarineGetTidePredictions, {
+        ...day,
+        station_id: id,
+        interval,
+      });
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          data: {
+            reason: interval === '6min' ? 'subordinate_no_6min' : 'subordinate_no_hourly',
+            recovery: { hint: expect.stringContaining('noaa_marine_find_stations') },
+          },
+        },
+      });
+      expect(JSON.stringify(result.content)).toContain('noaa_marine_find_stations');
+      expect(JSON.stringify(result)).not.toContain(`reference station ${reference}`);
+      expect(callsTo(http, 'data')).toHaveLength(0);
+    });
+
+    it('does not guess a reference ID when one is unavailable', async () => {
+      upstream(curve, [{ ...burton, reference_id: '' }]);
+      const result = await runToolContract(noaaMarineGetTidePredictions, {
+        ...day,
+        station_id: '9446254',
+        interval: 'hourly',
+      });
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          data: {
+            reason: 'subordinate_no_hourly',
+            recovery: { hint: expect.stringContaining('hilo') },
+          },
+        },
+      });
+      expect(JSON.stringify(result)).not.toMatch(/9447130|undefined|6min/);
+    });
+
+    it.each(['hourly', '6min'])(
+      'keeps an ambiguous %s refusal inconclusive without a catalog class',
+      async (interval) => {
+        const http = installCoopsFake((endpoint) =>
+          endpoint === 'catalog'
+            ? Response.json({ stations: [{ ...burton, type: '' }] })
+            : Response.json({
+                error: {
+                  message:
+                    'No Predictions data was found. Please make sure the Datum input is valid.',
+                },
+              }),
+        );
+        onTestFinished(() => http.restore());
+        const result = await runToolContract(noaaMarineGetTidePredictions, {
+          ...day,
+          station_id: '9446254',
+          datum: 'NAVD',
+          interval,
+        });
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            data: { reason: 'no_predictions', recovery: { hint: expect.stringContaining('hilo') } },
+          },
+        });
+        expect(JSON.stringify(result)).not.toContain('no NAVD88 tie');
+      },
+    );
+
+    it('pages hourly samples at the cap, through the last row and past the end', async () => {
+      const rows = Array.from({ length: 1008 }, (_, i) => ({
+        t: new Date(Date.UTC(2026, 0, 1, i)).toISOString().slice(0, 16).replaceAll('T', ' '),
+        v: String(i / 100),
+      }));
+      upstream(rows);
+      const read = (offset: number) =>
+        runToolContract(noaaMarineGetTidePredictions, {
+          ...day,
+          begin_date: '20260101',
+          end_date: '20260211',
+          interval: 'h',
+          offset,
+          limit: 1001,
+        });
+      const first = await read(0);
+      expect(first.structuredContent).toMatchObject({
+        rows_matched: 1008,
+        rows_returned: 1000,
+        next_offset: 1000,
+      });
+      expect(JSON.stringify(first.content)).toContain('offset=1000');
+      const last = await read(1000);
+      expect(last.structuredContent).toMatchObject({ rows_returned: 8, next_offset: null });
+      expect(JSON.stringify(last.content)).toContain('2026-02-11 23:00: 10.07 ft');
+      const past = await read(1008);
+      expect(past.structuredContent).toMatchObject({
+        predictions: [],
+        rows_returned: 0,
+        next_offset: null,
+      });
+    });
+
+    it('distinguishes an empty upstream series at 365 days from an invalid span at 366', async () => {
+      const http = upstream([]);
+      const read = (end_date: string) =>
+        runToolContract(noaaMarineGetTidePredictions, {
+          ...day,
+          end_date,
+          interval: 'hourly',
+        });
+      expect((await read('20271217')).structuredContent).toMatchObject({
+        error: { data: { reason: 'date_range_exceeded' } },
+      });
+      expect(http.calls).toHaveLength(0);
+      expect((await read('20271216')).structuredContent).toMatchObject({
+        error: { data: { reason: 'no_predictions' } },
+      });
+      expect(callsTo(http, 'data')).toHaveLength(1);
+    });
+
+    it.each(['1', 'hourly_height', '60s', '2h'])('rejects an unrelated interval %s', (interval) => {
+      expect(noaaMarineGetTidePredictions.input.safeParse({ ...day, interval }).success).toBe(
+        false,
+      );
+    });
   });
 
   // --- #25: the datum enum matches what the predictions product accepts, and a datum the
