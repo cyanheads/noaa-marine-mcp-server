@@ -3,6 +3,7 @@
  * @module tests/mcp-server/tools/noaa-marine-find-stations.tool.test
  */
 
+import { readFileSync } from 'node:fs';
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
@@ -12,7 +13,10 @@ import {
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { noaaMarineFindStations } from '@/mcp-server/tools/definitions/noaa-marine-find-stations.tool.js';
+import {
+  foldSearchText,
+  noaaMarineFindStations,
+} from '@/mcp-server/tools/definitions/noaa-marine-find-stations.tool.js';
 import { getCoopsService, initCoopsService } from '@/services/coops/coops-service.js';
 import { getNdbcService, initNdbcService } from '@/services/ndbc/ndbc-service.js';
 import { callsTo, installCoopsFake, stateCatalogCoops } from '../../support/coops-http.js';
@@ -1691,8 +1695,8 @@ describe('noaaMarineFindStations state resolution through the CO-OPS service', (
     await search({ query: 'PUG1515' });
     await search({ state: 'WA', types: ['current'] });
 
-    // Three catalog fetches — one per list — and one resolved map, reused by every search.
-    expect(callsTo(http, 'catalog')).toHaveLength(3);
+    // Four catalog fetches — one per list — and one resolved map, reused by every search.
+    expect(callsTo(http, 'catalog')).toHaveLength(4);
     const first = resolve.mock.results[0]!.value;
     expect(resolve.mock.results).toHaveLength(3);
     expect(resolve.mock.results[1]!.value).toBe(first);
@@ -1702,10 +1706,605 @@ describe('noaaMarineFindStations state resolution through the CO-OPS service', (
     vi.setSystemTime(new Date('2026-09-22T06:00:01Z'));
     await search({ state: 'WA' });
 
-    expect(callsTo(http, 'catalog')).toHaveLength(6);
+    expect(callsTo(http, 'catalog')).toHaveLength(8);
     const refreshed = resolve.mock.results[3]!.value;
     expect(refreshed).not.toBe(first);
     expect(refreshed).toEqual(first);
+  });
+
+  it('documents buoy wave-search guidance, OR semantics, and the met shore-station caveat in types', () => {
+    const schema = z.toJSONSchema(noaaMarineFindStations.input, { io: 'input' }) as {
+      properties: Record<string, { description?: string; items?: { description?: string } }>;
+    };
+    const outer = schema.properties.types?.description ?? '';
+    const inner = schema.properties.types?.items?.description ?? '';
+    expect(outer).toContain('OR together');
+    expect(outer).toContain('types=["buoy"]');
+    expect(outer).toContain('capabilities include met');
+    expect(outer).toContain('some buoys still report no waves');
+    expect(inner).toContain('mostly shore or fixed stations without wave sensors');
+    expect(inner).toContain('includes non-met buoys');
+  });
+});
+
+// --- #73: flexible query matching (punctuation, apostrophes, diacritics, words, 2-letter states) ---
+
+describe('noaaMarineFindStations flexible query matching (#73)', () => {
+  const COOPS_TIDES = [
+    COOPS_SEATTLE_NAMED,
+    {
+      id: '9449880',
+      name: 'Friday Harbor',
+      lat: 48.5453,
+      lng: -123.0125,
+      state: 'WA',
+      type: 'R',
+    },
+    {
+      id: '8726520',
+      name: 'St. Petersburg, Tampa Bay',
+      lat: 27.7606,
+      lng: -82.6269,
+      state: 'FL',
+      type: 'R',
+    },
+    {
+      id: '8720503',
+      name: 'Red Bay Point, St Johns River',
+      lat: 29.98,
+      lng: -81.63,
+      state: 'FL',
+      type: 'S',
+    },
+    {
+      id: '8773701',
+      name: "PORT O'CONNOR, MATAGORDA BAY",
+      lat: 28.4458,
+      lng: -96.3956,
+      state: 'TX',
+      type: 'R',
+    },
+    {
+      id: '9759394',
+      name: 'Mayaguez',
+      lat: 18.2181,
+      lng: -67.1636,
+      state: 'PR',
+      type: 'R',
+    },
+    {
+      id: '8443970',
+      name: 'Boston',
+      lat: 42.354,
+      lng: -71.0503,
+      state: 'MA',
+      type: 'R',
+    },
+    {
+      id: '8724580',
+      name: 'Key West',
+      lat: 24.5508,
+      lng: -81.8081,
+      state: 'FL',
+      type: 'R',
+    },
+    {
+      id: '8723970',
+      name: 'Bahia Honda Key, west end',
+      lat: 24.655,
+      lng: -81.281,
+      state: 'FL',
+      type: 'S',
+    },
+    {
+      id: '9440723',
+      name: 'Paradise Point, Long Island',
+      lat: 46.46,
+      lng: -123.96,
+      state: 'WA',
+      type: 'S',
+    },
+    {
+      id: '9415020',
+      name: 'Point Reyes',
+      lat: 37.9961,
+      lng: -122.9767,
+      state: 'CA',
+      type: 'R',
+    },
+    {
+      id: '1840000',
+      name: 'CHUUK, Moen Island',
+      lat: 7.4467,
+      lng: 151.8467,
+      state: 'FM',
+      type: 'R',
+    },
+  ];
+
+  const COOPS_CURRENTS = [
+    {
+      id: 'SJR9801',
+      name: 'St. Johns River Entrance',
+      lat: 30.4,
+      lng: -81.4,
+      currbin: 1,
+      type: 'H',
+    },
+    {
+      id: 'BOS1111',
+      name: 'Boston Harbor, Presidents Roads',
+      lat: 42.34,
+      lng: -70.98,
+      currbin: 1,
+      type: 'H',
+    },
+    {
+      id: 'PUG1515',
+      name: 'West Point, West of',
+      lat: 47.6621,
+      lng: -122.4417,
+      currbin: 15,
+      type: 'H',
+    },
+    {
+      id: 'FEB1102',
+      name: "St. Mary's River Entrance",
+      lat: 30.71,
+      lng: -81.46,
+      currbin: 1,
+      type: 'H',
+    },
+  ];
+
+  const NDBC_STATIONS = [
+    NDBC_COOPS_MIRROR,
+    {
+      id: 'FRDW1',
+      name: '9449880 - Friday Harbor, WA',
+      lat: 48.55,
+      lon: -123.01,
+      type: 'fixed',
+      hasMet: true,
+      hasCurrents: false,
+      hasWaterQuality: false,
+    },
+    {
+      id: 'SAPF1',
+      name: '8726520 - St. Petersburg, FL',
+      lat: 27.76,
+      lon: -82.63,
+      type: 'fixed',
+      hasMet: true,
+      hasCurrents: false,
+      hasWaterQuality: false,
+    },
+    {
+      id: 'LTJF1',
+      name: 'St. Johns River Entrance, FL',
+      lat: 30.4,
+      lon: -81.4,
+      type: 'fixed',
+      hasMet: true,
+      hasCurrents: false,
+      hasWaterQuality: false,
+    },
+    {
+      id: 'BKBF1',
+      name: 'Buckman Bridge, St Johns River, FL',
+      lat: 30.19,
+      lon: -81.66,
+      type: 'fixed',
+      hasMet: true,
+      hasCurrents: false,
+      hasWaterQuality: false,
+    },
+    {
+      id: 'PCNT2',
+      name: "8773701 - Port O'Connor, TX",
+      lat: 28.45,
+      lon: -96.4,
+      type: 'fixed',
+      hasMet: true,
+      hasCurrents: false,
+      hasWaterQuality: false,
+    },
+    {
+      id: 'MGZP4',
+      name: '9759394 - Mayaguez, PR',
+      lat: 18.22,
+      lon: -67.16,
+      type: 'fixed',
+      hasMet: true,
+      hasCurrents: false,
+      hasWaterQuality: false,
+    },
+    {
+      id: '44013',
+      name: 'BOSTON 16 NM East of Boston, MA',
+      lat: 42.35,
+      lon: -70.65,
+      type: 'buoy',
+      hasMet: true,
+      hasCurrents: false,
+      hasWaterQuality: false,
+    },
+    {
+      id: 'KYWF1',
+      name: '8724580 - Key West, FL',
+      lat: 24.55,
+      lon: -81.81,
+      type: 'fixed',
+      hasMet: true,
+      hasCurrents: false,
+      hasWaterQuality: false,
+    },
+  ];
+
+  beforeEach(async () => {
+    vi.restoreAllMocks();
+    await mockCatalog(
+      { tidepredictions: COOPS_TIDES, currentpredictions: COOPS_CURRENTS },
+      NDBC_STATIONS,
+    );
+  });
+
+  async function findIds(args: Record<string, unknown>) {
+    const res = await runToolContract(noaaMarineFindStations, args);
+    expect(res.isError).toBeFalsy();
+    const structured = res.structuredContent as {
+      applied_search?: Record<string, unknown>;
+      notice?: string;
+      stations: { station_id: string }[];
+      total_found: number;
+    };
+    return {
+      ids: structured.stations.map((s) => s.station_id),
+      structured,
+    };
+  }
+
+  it('matches city + state queries across published and derived CO-OPS states', async () => {
+    const seattleTide = await findIds({ query: 'Seattle, WA', types: ['tide'] });
+    expect(seattleTide.ids).toEqual(['9447130']);
+
+    const friday = await findIds({ query: 'Friday Harbor WA' });
+    expect(friday.ids.sort()).toEqual(['9449880', 'FRDW1']);
+
+    // Boston, MA matches literal NDBC (44013), published MA CO-OPS (8443970), and derived MA CO-OPS (BOS1111).
+    const boston = await findIds({ query: 'Boston, MA' });
+    expect(boston.ids).toEqual(['44013', '8443970', 'BOS1111']);
+
+    // 2-letter non-filter code FM matches Chuuk, FM.
+    const chuuk = await findIds({ query: 'Chuuk, FM' });
+    expect(chuuk.ids).toEqual(['1840000']);
+  });
+
+  it('folds punctuation, straight/curly apostrophes, and NFC/NFD diacritics', async () => {
+    expect((await findIds({ query: 'st petersburg' })).ids.sort()).toEqual(['8726520', 'SAPF1']);
+
+    const withDot = await findIds({ query: 'St. Johns River' });
+    const withoutDot = await findIds({ query: 'St Johns River' });
+    expect([...withDot.ids].sort()).toEqual(['8720503', 'BKBF1', 'LTJF1', 'SJR9801']);
+    expect([...withoutDot.ids].sort()).toEqual(['8720503', 'BKBF1', 'LTJF1', 'SJR9801']);
+    // Literal matches precede word-only matches in each form.
+    expect(withDot.ids.slice(0, 2).sort()).toEqual(['LTJF1', 'SJR9801']);
+    expect(withoutDot.ids.slice(0, 2).sort()).toEqual(['8720503', 'BKBF1']);
+
+    expect((await findIds({ query: 'Port O\u2019Connor' })).ids.sort()).toEqual([
+      '8773701',
+      'PCNT2',
+    ]);
+    expect((await findIds({ query: 'Port O\u2018Connor' })).ids.sort()).toEqual([
+      '8773701',
+      'PCNT2',
+    ]);
+    expect((await findIds({ query: "Port O'Connor" })).ids.sort()).toEqual(['8773701', 'PCNT2']);
+    expect((await findIds({ query: 'St Marys' })).ids).toEqual(['FEB1102']);
+
+    expect((await findIds({ query: 'Mayag\u00FCez' })).ids.sort()).toEqual(['9759394', 'MGZP4']);
+    expect((await findIds({ query: 'Mayagu\u0308ez' })).ids.sort()).toEqual(['9759394', 'MGZP4']);
+  });
+
+  it('orders literal matches ahead of word-only matches without coordinates, preserving exact-ID and proximity order', async () => {
+    const keyWest = await findIds({ query: 'Key West' });
+    // Alphabetically "Bahia Honda Key, west end" comes before "Key West", so only literal-first
+    // ranking puts both literal "Key West" rows ahead of it.
+    expect(keyWest.ids).toEqual(['KYWF1', '8724580', '8723970']);
+
+    // Exact ID still leads literal substring matches.
+    const exact = await findIds({ query: '9447130' });
+    expect(exact.ids).toEqual(['9447130', 'EBSW1']);
+
+    // Proximity ordering stays by distance even when a farther station is a literal match.
+    const nearBahia = await findIds({
+      query: 'Key West',
+      latitude: 24.655,
+      longitude: -81.281,
+      radius_km: 100,
+    });
+    expect(nearBahia.ids[0]).toBe('8723970');
+  });
+
+  it('uses exact 2-letter state equality (never prefix) so 1-letter tokens do not match state codes', async () => {
+    // "W Point": PUG1515 ("West Point, West of") matches via "west"+"point", while WA-only
+    // 9440723 ("Paradise Point, Long Island", state WA) must NOT match via W -> WA.
+    const wPoint = await findIds({ query: 'W Point' });
+    expect(wPoint.ids).toEqual(['PUG1515']);
+
+    // "f" must not match FL station 8726520 ("St. Petersburg, Tampa Bay", id 8726520, state FL)
+    // which has no "f" in its name or ID.
+    const singleF = await findIds({ query: 'f', limit: 50 });
+    expect(singleF.ids).not.toContain('8726520');
+  });
+
+  it('does not expand abbreviations, handles punctuation-only queries, and counts word matches in queryMatches (#59)', async () => {
+    const ptReyes = await findIds({ query: 'Pt. Reyes' });
+    expect(ptReyes.ids).toEqual([]);
+    expect(ptReyes.structured.notice).toMatch(/fewer words|abbreviation/i);
+
+    const dashes = await findIds({ query: '---' });
+    expect(dashes.ids).toEqual([]);
+    expect(dashes.structured.total_found).toBe(0);
+    expect(dashes.structured.applied_search).toMatchObject({ query: '---' });
+
+    const blank = await findIds({ query: '   ', state: 'AZ' });
+    expect(blank.structured.applied_search).not.toHaveProperty('query');
+
+    // #59: word+state match (9447130 for "Seattle, WA") excluded by state="CA" counts in queryMatches.
+    const excludedByState = await findIds({ query: 'Seattle, WA', state: 'CA' });
+    expect(excludedByState.ids).toEqual([]);
+    expect(excludedByState.structured.notice).toContain('query "seattle, wa" matched 1 station');
+    expect(excludedByState.structured.notice).toContain('state');
+    expect(excludedByState.structured.notice).not.toContain('matched no station');
+
+    // applied_search.query echoes trimmed lowercased input.
+    const curlyMiss = await findIds({ query: '  Port O\u2019Nonexistent  ' });
+    expect(curlyMiss.structured.applied_search).toMatchObject({ query: 'port o\u2019nonexistent' });
+  });
+
+  it('documents folding, state-code matching, and non-expanded abbreviations on query', () => {
+    const schema = z.toJSONSchema(noaaMarineFindStations.input, { io: 'input' }) as {
+      properties: Record<string, { description?: string }>;
+    };
+    const desc = schema.properties.query?.description ?? '';
+    expect(desc).toMatch(/punctuation|apostrophe|diacritic/i);
+    expect(desc).toMatch(/state code/i);
+    expect(desc).toMatch(/abbreviation/i);
+  });
+
+  it('maintains linear thread CPU scaling up to 320,000 characters across structural edge shapes', () => {
+    const shapes: readonly (readonly [string, (n: number) => string])[] = [
+      ['combining mark sequence', (n) => `a${'\u0301\u0327'.repeat(Math.floor(n / 2))}`],
+      [
+        'punctuation and apostrophe runs',
+        (n) => `'-\u2019.\u2018,/`.repeat(Math.ceil(n / 7)).slice(0, n),
+      ],
+      ['long single line ending in newline', (n) => `${'a'.repeat(n - 1)}\n`],
+      ['repeated CRLF lines', (n) => 'a\r\n'.repeat(Math.ceil(n / 3)).slice(0, n)],
+    ];
+
+    const measureCpuUs = (input: string, reps: number, trials: number): number => {
+      foldSearchText(input);
+      let best = Number.POSITIVE_INFINITY;
+      for (let t = 0; t < trials; t += 1) {
+        const before = process.threadCpuUsage();
+        for (let r = 0; r < reps; r += 1) {
+          foldSearchText(input);
+        }
+        const delta = process.threadCpuUsage(before);
+        const total = delta.user + delta.system;
+        if (total < best) best = total;
+      }
+      return best;
+    };
+
+    const baseSize = 5_000;
+    const reps = 4;
+    const trials = 5;
+    const maxPerCallUs = 500_000;
+
+    for (const [_name, build] of shapes) {
+      const baseInput = build(baseSize);
+      let finalRatio = 0;
+      for (let size = baseSize * 2; size <= baseSize * 64; size *= 2) {
+        const sizedInput = build(size);
+        const baseUs = measureCpuUs(baseInput, reps, trials);
+        const sizedUs = measureCpuUs(sizedInput, reps, trials);
+        expect(sizedUs / reps).toBeLessThan(maxPerCallUs);
+        if (size === baseSize * 64) {
+          finalRatio = sizedUs / Math.max(baseUs, 100);
+        }
+      }
+      expect(finalRatio).toBeLessThan(256);
+    }
+
+    expect(foldSearchText(`a${'\u0301\u0327'.repeat(10_000)}`)).toBe('a');
+  }, 0);
+});
+
+// --- #79: active CO-OPS current meters (`type=currents`) merge, state derivation, and partial failure ---
+
+describe('noaaMarineFindStations observed current meters (#79)', () => {
+  const CURRENTS_FIXTURE = JSON.parse(
+    readFileSync(new URL('../../fixtures/coops/coops-currents.json', import.meta.url), 'utf8'),
+  ) as { stations: Record<string, unknown>[] };
+
+  const CB0102_PRED_ROWS = [
+    {
+      id: 'cb0102',
+      name: 'Chesapeake Bay Ent., 2.0 n.mi. N of Cape Henry Lt.',
+      lat: 36.9594,
+      lng: -76.0128,
+      currbin: 4,
+      depth: 22,
+      depthType: 'S',
+      type: 'H',
+    },
+    {
+      id: 'cb0102',
+      name: 'Chesapeake Bay Ent., 2.0 n.mi. N of Cape Henry Lt.',
+      lat: 36.9594,
+      lng: -76.0128,
+      currbin: 9,
+      depth: 38,
+      depthType: 'S',
+      type: 'H',
+    },
+  ];
+
+  const ANCHOR_TIDES = [
+    {
+      id: '8638901',
+      name: 'Chesapeake Channel CBBT',
+      lat: 37.032,
+      lng: -76.083,
+      state: 'VA',
+      type: 'R',
+    },
+    {
+      id: '8723214',
+      name: 'Virginia Key, Biscayne Bay',
+      lat: 25.7314,
+      lng: -80.1619,
+      state: 'FL',
+      type: 'R',
+    },
+  ];
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('flags overlapping active meter cb0102 with observed_currents: true while preserving currentpredictions name and bins', async () => {
+    await mockCatalog({
+      tidepredictions: ANCHOR_TIDES,
+      currentpredictions: CB0102_PRED_ROWS,
+      currents: CURRENTS_FIXTURE.stations,
+    });
+
+    const result = await runToolContract(noaaMarineFindStations, {
+      latitude: 36.96,
+      longitude: -76.01,
+      radius_km: 25,
+      source: 'coops',
+      limit: 50,
+    });
+    expect(result.isError).toBeFalsy();
+    const structured = result.structuredContent as {
+      stations: Record<string, unknown>[];
+    };
+    const cb = structured.stations.find((s) => s.station_id === 'cb0102');
+    expect(cb).toMatchObject({
+      station_id: 'cb0102',
+      name: 'Chesapeake Bay Ent., 2.0 n.mi. N of Cape Henry Lt.',
+      type: 'current',
+      capabilities: ['current'],
+      observed_currents: true,
+      state: 'VA',
+      state_derived: true,
+    });
+    expect(cb?.bins).toHaveLength(2);
+    const text = result.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
+    expect(text).toContain('**Observed currents:** yes');
+  });
+
+  it('surfaces meter-only mi0101 with derived state, empty capabilities, no type/bins, and observed_currents: true on both surfaces', async () => {
+    await mockCatalog({
+      tidepredictions: ANCHOR_TIDES,
+      currentpredictions: CB0102_PRED_ROWS,
+      currents: CURRENTS_FIXTURE.stations,
+    });
+
+    const found = await runToolContract(noaaMarineFindStations, {
+      query: 'mi0101',
+      source: 'coops',
+    });
+    expect(found.isError).toBeFalsy();
+    const row = (found.structuredContent as { stations: Record<string, unknown>[] }).stations[0]!;
+    expect(row).toMatchObject({
+      station_id: 'mi0101',
+      name: 'Miami LB M',
+      capabilities: [],
+      observed_currents: true,
+      state: 'FL',
+      state_derived: true,
+    });
+    expect(row).not.toHaveProperty('type');
+    expect(row).not.toHaveProperty('bins');
+
+    const text = found.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
+    expect(text).toContain('Miami LB M (mi0101)');
+    expect(text).toContain('**Capabilities:** none reported');
+    expect(text).toContain('**Observed currents:** yes');
+    expect(text).not.toContain('**Type:**');
+
+    // Meter-only stations are NOT returned when types=["current"] (predictions filter) is set.
+    const predOnly = await runToolContract(noaaMarineFindStations, {
+      query: 'mi0101',
+      types: ['current'],
+      source: 'coops',
+    });
+    expect((predOnly.structuredContent as { total_found: number }).total_found).toBe(0);
+
+    // State filter reaches meter-only station via derived state when types is omitted.
+    const byState = await runToolContract(noaaMarineFindStations, {
+      state: 'FL',
+      query: 'miami',
+      source: 'coops',
+    });
+    expect(
+      (byState.structuredContent as { stations: { station_id: string }[] }).stations.map(
+        (s) => s.station_id,
+      ),
+    ).toContain('mi0101');
+  });
+
+  it('discloses partial CO-OPS coverage in notice without dropping tide/prediction discovery when type=currents fails', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    initCoopsService(null as any, null as any, { applicationId: 'test' });
+    initNdbcService();
+    vi.spyOn(getNdbcService(), 'getActiveStations').mockResolvedValue([]);
+
+    let currentsStatus = 404;
+    const http = installCoopsFake((endpoint, url) => {
+      if (endpoint !== 'catalog') throw new Error(`Unexpected ${endpoint}`);
+      const type = url.searchParams.get('type');
+      if (type === 'currents') return new Response('unavailable', { status: currentsStatus });
+      if (type === 'tidepredictions') return Response.json({ stations: ANCHOR_TIDES });
+      if (type === 'currentpredictions') return Response.json({ stations: CB0102_PRED_ROWS });
+      return Response.json({ stations: [] });
+    });
+    try {
+      const result = await runToolContract(noaaMarineFindStations, {
+        query: 'cb0102',
+        source: 'coops',
+      });
+      expect(result.isError).toBeFalsy();
+      const structured = result.structuredContent as {
+        notice?: string;
+        stations: Record<string, unknown>[];
+      };
+      expect(structured.stations).toHaveLength(1);
+      expect(structured.stations[0]!.station_id).toBe('cb0102');
+      expect(structured.stations[0]).not.toHaveProperty('observed_currents');
+      expect(structured.notice).toContain('observed current-meter catalog could not be read');
+      const text = result.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
+      expect(text).toContain('observed current-meter catalog could not be read');
+
+      // Throttled type=currents (HTTP 403) names the temporary refusal in notice.
+      currentsStatus = 403;
+      const throttled = await runToolContract(noaaMarineFindStations, {
+        query: 'cb0102',
+        source: 'coops',
+      });
+      expect(throttled.isError).toBeFalsy();
+      expect((throttled.structuredContent as { notice?: string }).notice).toContain(
+        'temporarily refusing requests',
+      );
+    } finally {
+      http.restore();
+    }
   });
 });
 

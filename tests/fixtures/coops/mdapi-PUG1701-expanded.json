@@ -1,0 +1,347 @@
+{
+  "count": 1,
+  "units": null,
+  "stations": [
+    {
+      "project": "Puget Sound 2017 Current Survey",
+      "deployed": "2017-04-20 18:15:00",
+      "retrieved": "2017-09-07 23:59:00",
+      "timezone_offset": "-8",
+      "observedst": true,
+      "project_type": "Survey",
+      "noaachart": null,
+      "deployments": {
+        "units": "meters",
+        "flood_direction_degrees": 45.0,
+        "orientation": "up",
+        "sensor_depth": 39.5,
+        "depth": 40.0,
+        "measured_depth": 39.96,
+        "height_from_bottom": 0.5,
+        "sample_interval": 360,
+        "ping_int": 360,
+        "first_good_data": "2017-04-26 17:18:00",
+        "last_good_data": "2017-05-27 17:59:00",
+        "deployments": [
+          {
+            "id": "PUG1701",
+            "deployed": "2017-04-20 18:15:00",
+            "retrieved": "2017-09-07 23:59:00",
+            "lat": 48.40618896484375,
+            "lng": -122.64311981201172,
+            "instrument_id": 16238,
+            "instrument_desc": "tRDI Workhorse ADCP",
+            "real_time_bin": null,
+            "serial_num": "7497",
+            "frequency": "600",
+            "nbr_beams": "4"
+          }
+        ],
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/PUG1701/deployments.json"
+      },
+      "bins": {
+        "nbr_of_bins": 34,
+        "max_pics_bin": 34,
+        "units": "meters",
+        "bin_size": 1.0,
+        "center_bin_1_dist": 2.09,
+        "real_time_bin": null,
+        "bins": [
+          {
+            "num": 1,
+            "depth": 37.37,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 2,
+            "depth": 36.36,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 3,
+            "depth": 35.36,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 4,
+            "depth": 34.38,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 5,
+            "depth": 33.38,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 6,
+            "depth": 32.37,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 7,
+            "depth": 31.36,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 8,
+            "depth": 30.36,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 9,
+            "depth": 29.38,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 10,
+            "depth": 28.38,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 11,
+            "depth": 27.37,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 12,
+            "depth": 26.37,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 13,
+            "depth": 25.36,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 14,
+            "depth": 24.38,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 15,
+            "depth": 23.38,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 16,
+            "depth": 22.37,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 17,
+            "depth": 21.37,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 18,
+            "depth": 20.36,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 19,
+            "depth": 19.36,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 20,
+            "depth": 18.38,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 21,
+            "depth": 17.37,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 22,
+            "depth": 16.37,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 23,
+            "depth": 15.36,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 24,
+            "depth": 14.36,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 25,
+            "depth": 13.38,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 26,
+            "depth": 12.38,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 27,
+            "depth": 11.37,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 28,
+            "depth": 10.36,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 29,
+            "depth": 9.36,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 30,
+            "depth": 8.38,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 31,
+            "depth": 7.38,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 32,
+            "depth": 6.37,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 33,
+            "depth": 5.36,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          },
+          {
+            "num": 34,
+            "depth": 4.36,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": 360,
+            "is_pics": false
+          }
+        ],
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/PUG1701/bins.json"
+      },
+      "harmonicConstituents": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/PUG1701/harcon.json"
+      },
+      "height_from_bottom": 0.5,
+      "center_bin_1_dist": 2.09,
+      "id": "PUG1701",
+      "name": "Deception Pass (Narrows)",
+      "lat": 48.40618896484375,
+      "lng": -122.64311981201172,
+      "affiliations": "",
+      "portscode": "",
+      "products": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/PUG1701/products.json"
+      },
+      "disclaimers": null,
+      "notices": null,
+      "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/PUG1701.json",
+      "expand": "deployments,bins,harcon",
+      "tideType": ""
+    }
+  ],
+  "self": null
+}

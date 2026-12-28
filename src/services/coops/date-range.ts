@@ -1,8 +1,8 @@
 /**
  * @fileoverview Strict calendar-date range validation shared by the CO-OPS date tools
  *   (tide predictions, water level, monthly means, currents), the verification-lag window
- *   rule the verified-product tools share, and the rule for a window that starts after the
- *   station's current date.
+ *   rule the verified-product tools share, the rule for a window that starts after the
+ *   station's current date, and US daylight-saving clock-change helpers for `lst_ldt` series.
  * @module services/coops/date-range
  *
  * The tools accept each date as `YYYYMMDD` or `YYYY-MM-DD`; CO-OPS takes `YYYYMMDD`. The
@@ -103,6 +103,116 @@ const WESTMOST_OFFSET_HOURS = -12;
 const EASTMOST_OFFSET_HOURS = 14;
 
 const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+/** Uniform US DST rules took effect under the Uniform Time Act in 1967. */
+const FIRST_UNIFORM_DST_MS = Date.UTC(1967, 0, 1);
+
+/** Matches a CO-OPS local timestamp inside the skipped spring 02:00 hour (`YYYY-MM-DD 02:MM`). */
+const SPRING_DST_SKIPPED_HOUR_PATTERN = /^(\d{4}-\d{2}-\d{2}) 02:[0-5]\d(?::[0-5]\d)?$/;
+
+const NY_SHORT_OFFSET_FORMAT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  timeZoneName: 'shortOffset',
+});
+
+/** UTC offset in minutes for `America/New_York` at `utcMs` (e.g. -300 for EST, -240 for EDT). */
+function nyUtcOffsetMinutes(utcMs: number): number {
+  const part = NY_SHORT_OFFSET_FORMAT.formatToParts(new Date(utcMs)).find(
+    (entry) => entry.type === 'timeZoneName',
+  )?.value;
+  if (!part || part === 'GMT') return 0;
+  const match = /^GMT([+-])(\d{1,2})(?::(\d{2}))?$/.exec(part);
+  if (!match) return 0;
+  const sign = match[1] === '-' ? -1 : 1;
+  return sign * (Number(match[2]) * 60 + Number(match[3] ?? 0));
+}
+
+/** `A`, `A and B`, `A, B, and C`. */
+function joinAnd(items: readonly string[]): string {
+  if (items.length <= 2) return items.join(' and ');
+  return `${items.slice(0, -1).join(', ')}, and ${items.at(-1)}`;
+}
+
+/** US daylight-saving clock-change dates inside a requested range, as `YYYY-MM-DD`. */
+export interface DstClockChangeDates {
+  /** Clock-back dates (25-hour days where CO-OPS omits the first 01:00 hour under `lst_ldt`). */
+  autumn: string[];
+  /** Clock-forward dates (23-hour days where CO-OPS pads `02:00`–`02:59` with blank rows). */
+  spring: string[];
+}
+
+/**
+ * All US DST clock-change dates (`YYYY-MM-DD`) in `[beginCompact, endCompact]` from 1967 onward,
+ * detected from `America/New_York` UTC-offset shifts via `Intl.DateTimeFormat`. Accepts either
+ * `YYYYMMDD` or `YYYY-MM-DD`; returns empty arrays for invalid, reversed, or pre-1967 ranges.
+ */
+export function dstClockChangeDates(beginCompact: string, endCompact: string): DstClockChangeDates {
+  const begin = parseCalendarDate(beginCompact);
+  const end = parseCalendarDate(endCompact);
+  const autumn: string[] = [];
+  const spring: string[] = [];
+  if (!begin || !end || begin.date.getTime() > end.date.getTime()) {
+    return { autumn, spring };
+  }
+
+  const endMs = end.date.getTime();
+  if (endMs < FIRST_UNIFORM_DST_MS) {
+    return { autumn, spring };
+  }
+
+  const startMs = Math.max(begin.date.getTime(), FIRST_UNIFORM_DST_MS);
+  // Compare 12:00 UTC (07:00 EST / 08:00 EDT) across consecutive calendar days: US transitions
+  // happen at 02:00 local time, cleanly between the prior day's noon UTC and this day's noon UTC.
+  let prevOffset = nyUtcOffsetMinutes(startMs - DAY_MS + 12 * HOUR_MS);
+  for (let ms = startMs; ms <= endMs; ms += DAY_MS) {
+    const offset = nyUtcOffsetMinutes(ms + 12 * HOUR_MS);
+    if (offset !== prevOffset) {
+      const isoDate = new Date(ms).toISOString().slice(0, 10);
+      if (offset > prevOffset) spring.push(isoDate);
+      else autumn.push(isoDate);
+      prevOffset = offset;
+    }
+  }
+  return { autumn, spring };
+}
+
+/**
+ * Whether a CO-OPS local timestamp (`YYYY-MM-DD HH:MM`) falls inside the skipped `02:00`–`02:59`
+ * hour on one of `springDates` (`YYYY-MM-DD`).
+ */
+export function isSpringDstSkippedHour(
+  timestamp: string,
+  springDates: ReadonlySet<string>,
+): boolean {
+  if (springDates.size === 0) return false;
+  const match = SPRING_DST_SKIPPED_HOUR_PATTERN.exec(timestamp);
+  return match?.[1] !== undefined && springDates.has(match[1]);
+}
+
+/**
+ * Shared caller-facing notice for `lst_ldt` ranges that cross one or more autumn clock-back dates.
+ * Returns an empty string when `autumnDates` is empty or `observedst === false`. When
+ * `observedst === null` (station metadata omitted it or could not be read), words the omission
+ * conditionally so a non-DST station is not misstated.
+ */
+export function autumnDstNotice(
+  autumnDates: readonly string[],
+  observedst: boolean | null,
+): string {
+  if (autumnDates.length === 0 || observedst === false) return '';
+  const multiple = autumnDates.length > 1;
+  const dates = joinAnd(autumnDates);
+  const datePhrase = multiple
+    ? `daylight-saving clock-back dates ${dates}`
+    : `daylight-saving clock-back date ${dates}`;
+  const perDate = multiple ? ' on each date' : '';
+  const dayPhrase = multiple ? '25-hour days' : '25-hour day';
+  if (observedst === true) {
+    return `This range includes ${datePhrase}; under time_zone="lst_ldt", CO-OPS omits the first (daylight-time) 01:00 hour from the returned rows${perDate}. Request time_zone="gmt" for the full ${dayPhrase}.`;
+  }
+  return `This range includes ${datePhrase}; if this station keeps daylight time, CO-OPS omits the first (daylight-time) 01:00 hour from time_zone="lst_ldt" rows${perDate}. Request time_zone="gmt" for the full ${dayPhrase}.`;
+}
 
 /** The calendar date `offsetHours` from UTC at `now`, as midnight UTC on that date. */
 function dateAtOffset(now: Date, offsetHours: number): number {

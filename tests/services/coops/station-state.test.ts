@@ -188,6 +188,24 @@ describe('resolveStationStates', () => {
     expect(states.has('CUR1')).toBe(false);
   });
 
+  it('derives the state of a meter-only currents row within 25 km and ignores currents as a source', () => {
+    const states = resolveStationStates({
+      tide: [station('8723214', 25.73, 'FL')],
+      current: noCatalog,
+      waterLevel: noCatalog,
+      currents: [
+        station('mi0101', 25.77),
+        station('FAR01', 26.2),
+        station('STATED_METER', 26.21, 'FL'),
+      ],
+    });
+
+    expect(states.get('mi0101')).toEqual({ state: 'FL', derived: true });
+    // STATED_METER keeps its own published code, but `currents` rows never lend state to neighbors.
+    expect(states.get('STATED_METER')).toEqual({ state: 'FL', derived: false });
+    expect(states.has('FAR01')).toBe(false);
+  });
+
   it('returns an empty map for empty catalogs', () => {
     expect(
       resolveStationStates({ tide: noCatalog, current: noCatalog, waterLevel: noCatalog }).size,

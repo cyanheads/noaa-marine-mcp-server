@@ -3,6 +3,7 @@
  * @module tests/mcp-server/tools/noaa-marine-get-tide-predictions.tool.test
  */
 
+import { readFileSync } from 'node:fs';
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
@@ -1282,5 +1283,183 @@ describe('noaaMarineGetTidePredictions', () => {
     expect(text).toContain('MLLW');
     expect(text).toContain('5.42');
     expect(text).toContain('HIGH');
+  });
+
+  // --- #71: autumn DST clock-back notice on hourly and 6min curves ---
+
+  describe('autumn DST clock-back notice (#71)', () => {
+    const loadFixture = <T = Record<string, unknown>>(name: string): T =>
+      JSON.parse(
+        readFileSync(new URL(`../../fixtures/coops/${name}`, import.meta.url), 'utf8'),
+      ) as T;
+
+    const SEATTLE_AUTUMN_H = loadFixture('9447130-20241103-predictions-h-lst-ldt.json');
+    const BATTERY_HILO = loadFixture('8518750-20221105-20221107-predictions-hilo-lst-ldt.json');
+    const TWC1165_RECORD = loadFixture('mdapi-station-twc1165.json');
+
+    const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+      result.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
+
+    it('emits the autumn notice on 9447130 hourly and 6min lst_ldt calls, fetching bare stations/{id}.json once and caching it', async () => {
+      const http = installCoopsFake((endpoint) => {
+        if (endpoint === 'catalog') {
+          return Response.json({
+            stations: [{ id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, type: 'R' }],
+          });
+        }
+        if (endpoint === 'station') {
+          return Response.json({
+            count: 1,
+            stations: [{ id: '9447130', observedst: true }],
+          });
+        }
+        return Response.json(SEATTLE_AUTUMN_H);
+      });
+      onTestFinished(() => http.restore());
+
+      const hourly = await runToolContract(noaaMarineGetTidePredictions, {
+        station_id: '9447130',
+        begin_date: '2024-11-03',
+        end_date: '2024-11-03',
+        interval: 'hourly',
+      });
+      const structured = hourly.structuredContent as Record<string, unknown>;
+      expect(structured.notice).toContain('2024-11-03');
+      expect(structured.notice).toContain('01:00');
+      expect(structured.notice).toContain('gmt');
+      expect(structured.notice).not.toContain('if this station keeps daylight time');
+      expect(textOf(hourly)).toContain('2024-11-03');
+
+      const stationCalls = callsTo(http, 'station');
+      expect(stationCalls).toHaveLength(1);
+      expect(stationCalls[0]!.pathname).toBe('/mdapi/prod/webapi/stations/9447130.json');
+      expect(stationCalls[0]!.searchParams.has('expand')).toBe(false);
+      expect(stationCalls[0]!.searchParams.get('application')).toBe('test');
+
+      // Second call (6min, past-end page) reuses the cached observedst and still carries the notice
+      const pastEnd = await runToolContract(noaaMarineGetTidePredictions, {
+        station_id: '9447130',
+        begin_date: '2024-11-03',
+        end_date: '2024-11-03',
+        interval: '6min',
+        offset: 500,
+      });
+      expect((pastEnd.structuredContent as Record<string, unknown>).notice).toContain('2024-11-03');
+      expect(callsTo(http, 'station')).toHaveLength(1);
+    });
+
+    it('emits no notice for observedst: false (1612340) and uses conditional wording when observedst is absent or unreadable', async () => {
+      let mode: 'false' | 'missing' | 'error' = 'false';
+      const http = installCoopsFake((endpoint, url) => {
+        if (endpoint === 'catalog') {
+          return Response.json({
+            stations: [
+              { id: '1612340', name: 'Honolulu', lat: 21.3, lng: -157.87, type: 'R' },
+              { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, type: 'R' },
+              { id: '9444900', name: 'Port Townsend', lat: 48.11, lng: -122.76, type: 'R' },
+            ],
+          });
+        }
+        if (endpoint === 'station') {
+          if (mode === 'error') return new Response('down', { status: 503 });
+          if (mode === 'missing') {
+            return Response.json({
+              ...TWC1165_RECORD,
+              stations: [
+                { ...(TWC1165_RECORD as { stations: object[] }).stations[0], id: '9444900' },
+              ],
+            });
+          }
+          const id = url.pathname.split('/').pop()!.replace('.json', '');
+          return Response.json({ count: 1, stations: [{ id, observedst: false }] });
+        }
+        return Response.json(SEATTLE_AUTUMN_H);
+      });
+      onTestFinished(() => http.restore());
+
+      const honolulu = await runToolContract(noaaMarineGetTidePredictions, {
+        station_id: '1612340',
+        begin_date: '2024-11-03',
+        end_date: '2024-11-03',
+        interval: 'hourly',
+      });
+      expect(honolulu.structuredContent).not.toHaveProperty('notice');
+
+      mode = 'missing';
+      const missing = await runToolContract(noaaMarineGetTidePredictions, {
+        station_id: '9444900',
+        begin_date: '2024-11-03',
+        end_date: '2024-11-03',
+        interval: 'hourly',
+      });
+      expect((missing.structuredContent as Record<string, unknown>).notice).toContain(
+        'if this station keeps daylight time',
+      );
+
+      mode = 'error';
+      const failed = await runToolContract(noaaMarineGetTidePredictions, {
+        station_id: '9447130',
+        begin_date: '2024-11-03',
+        end_date: '2024-11-03',
+        interval: 'hourly',
+      });
+      expect(failed.isError).toBeFalsy();
+      expect((failed.structuredContent as Record<string, unknown>).notice).toContain(
+        'if this station keeps daylight time',
+      );
+    });
+
+    it('emits no notice and makes no station read on hilo, gmt, lst, or non-DST dates', async () => {
+      const http = installCoopsFake((endpoint, url) => {
+        if (endpoint === 'catalog') {
+          return Response.json({
+            stations: [
+              { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, type: 'R' },
+              { id: '8518750', name: 'The Battery', lat: 40.7, lng: -74.01, type: 'R' },
+            ],
+          });
+        }
+        if (endpoint === 'station') throw new Error(`Unexpected station read: ${url}`);
+        if (url.searchParams.get('interval') === 'hilo') return Response.json(BATTERY_HILO);
+        return Response.json(SEATTLE_AUTUMN_H);
+      });
+      onTestFinished(() => http.restore());
+
+      const cases = [
+        {
+          station_id: '8518750',
+          begin_date: '2022-11-05',
+          end_date: '2022-11-07',
+          interval: 'hilo',
+        },
+        {
+          station_id: '9447130',
+          begin_date: '2024-11-03',
+          end_date: '2024-11-03',
+          interval: 'hourly',
+          time_zone: 'gmt',
+        },
+        {
+          station_id: '9447130',
+          begin_date: '2024-11-03',
+          end_date: '2024-11-03',
+          interval: 'hourly',
+          time_zone: 'lst',
+        },
+        {
+          station_id: '9447130',
+          begin_date: '2024-03-10',
+          end_date: '2024-03-10',
+          interval: 'hourly',
+        },
+      ] as const;
+
+      for (const args of cases) {
+        const res = await runToolContract(noaaMarineGetTidePredictions, args);
+        expect(res.isError).toBeFalsy();
+        expect(res.structuredContent).not.toHaveProperty('notice');
+      }
+      expect(callsTo(http, 'station')).toHaveLength(0);
+    });
   });
 });

@@ -3,6 +3,7 @@
  * @module tests/mcp-server/resources/noaa-marine-station.resource.test
  */
 
+import { readFileSync } from 'node:fs';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   createFetchMock,
@@ -573,7 +574,7 @@ describe('noaaMarineStationResource under a CO-OPS throttle', () => {
     expect(hintOf(error)).toContain('couple of minutes');
     expect(hintOf(error)).not.toContain('a few moments');
     // One request per catalog, none re-sent into the block.
-    expect(catalogCalls).toBe(3);
+    expect(catalogCalls).toBe(4);
   });
 
   it('names the wait when both catalogs failed and CO-OPS was the throttle', async () => {
@@ -696,7 +697,7 @@ describe('noaaMarineStationResource state resolution through the CO-OPS service'
       expect(row.state_derived, id).toBe(station.state_derived);
     }
     // Every read and search shared one fetch of each catalog.
-    expect(callsTo(http, 'catalog')).toHaveLength(3);
+    expect(callsTo(http, 'catalog')).toHaveLength(4);
   });
 
   it('still answers an NDBC station with no state', async () => {
@@ -704,5 +705,187 @@ describe('noaaMarineStationResource state resolution through the CO-OPS service'
 
     expect(station.source).toBe('ndbc');
     expect(station).not.toHaveProperty('state');
+  });
+});
+
+// --- #79: active CO-OPS current meters (`type=currents`) on the station resource ---
+
+describe('noaaMarineStationResource observed current meters (#79)', () => {
+  const CURRENTS_FIXTURE = JSON.parse(
+    readFileSync(new URL('../../fixtures/coops/coops-currents.json', import.meta.url), 'utf8'),
+  ) as { stations: Record<string, unknown>[] };
+
+  const ANCHORS = [
+    {
+      id: '8638901',
+      name: 'Chesapeake Channel CBBT',
+      lat: 37.032,
+      lng: -76.083,
+      state: 'VA',
+      type: 'R',
+    },
+    {
+      id: '8723214',
+      name: 'Virginia Key, Biscayne Bay',
+      lat: 25.7314,
+      lng: -80.1619,
+      state: 'FL',
+      type: 'R',
+    },
+  ];
+
+  const CB0102_PRED = [
+    {
+      id: 'cb0102',
+      name: 'Chesapeake Bay Ent., 2.0 n.mi. N of Cape Henry Lt.',
+      lat: 36.9594,
+      lng: -76.0128,
+      currbin: 4,
+      depth: 22,
+      depthType: 'S',
+      type: 'H',
+    },
+  ];
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setupServices();
+    vi.spyOn(getNdbcService(), 'getActiveStations').mockResolvedValue([]);
+  });
+
+  async function read(stationId: string) {
+    const ctx = createMockContext({ tenantId: 'test', errors: noaaMarineStationResource.errors });
+    const params = noaaMarineStationResource.params!.parse({ station_id: stationId });
+    return (await noaaMarineStationResource.handler(params, ctx)) as Record<string, unknown>;
+  }
+
+  it('merges cb0102 keeping currentpredictions name/bins and exposing observed_currents: true', async () => {
+    const http = installCoopsFake((_endpoint, url) => {
+      const type = url.searchParams.get('type');
+      if (type === 'tidepredictions') return Response.json({ stations: ANCHORS });
+      if (type === 'currentpredictions') return Response.json({ stations: CB0102_PRED });
+      if (type === 'currents') return Response.json({ stations: CURRENTS_FIXTURE.stations });
+      return Response.json({ stations: [] });
+    });
+    try {
+      const result = await read('CB0102');
+      expect(result).toMatchObject({
+        station_id: 'cb0102',
+        name: 'Chesapeake Bay Ent., 2.0 n.mi. N of Cape Henry Lt.',
+        source: 'coops',
+        type: 'current',
+        capabilities: ['current'],
+        observed_currents: true,
+        state: 'VA',
+        state_derived: true,
+      });
+      expect(result.bins).toHaveLength(1);
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('returns meter-only mi0101 with empty capabilities, no type/bins, derived state, and observed_currents: true', async () => {
+    const http = installCoopsFake((_endpoint, url) => {
+      const type = url.searchParams.get('type');
+      if (type === 'tidepredictions') return Response.json({ stations: ANCHORS });
+      if (type === 'currents') return Response.json({ stations: CURRENTS_FIXTURE.stations });
+      return Response.json({ stations: [] });
+    });
+    try {
+      const result = await read('mi0101');
+      expect(result).toMatchObject({
+        station_id: 'mi0101',
+        name: 'Miami LB M',
+        source: 'coops',
+        capabilities: [],
+        observed_currents: true,
+        state: 'FL',
+        state_derived: true,
+      });
+      expect(result).not.toHaveProperty('type');
+      expect(result).not.toHaveProperty('bins');
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('still resolves stations from surviving catalogs when type=currents fails, and throws source_unavailable for unresolved IDs', async () => {
+    let currentsStatus = 404;
+    const http = installCoopsFake((_endpoint, url) => {
+      const type = url.searchParams.get('type');
+      if (type === 'currents') return new Response('down', { status: currentsStatus });
+      if (type === 'tidepredictions') return Response.json({ stations: ANCHORS });
+      return Response.json({ stations: [] });
+    });
+    try {
+      // Tide station in surviving catalog still resolves.
+      const tide = await read('8723214');
+      expect(tide).toMatchObject({ station_id: '8723214', type: 'tide' });
+      expect(tide).not.toHaveProperty('observed_currents');
+
+      // Meter-only ID missing from surviving catalogs throws source_unavailable, never station_not_found.
+      const err = await read('mi0101').catch((e: unknown) => e);
+      expect(err).toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: { reason: 'source_unavailable' },
+      });
+
+      // Throttled type=currents carries the wait recovery hint.
+      currentsStatus = 403;
+      const throttledErr = await read('mi0101').catch((e: unknown) => e);
+      expect(throttledErr).toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: {
+          reason: 'source_unavailable',
+          recovery: { hint: expect.stringContaining('couple of minutes') },
+        },
+      });
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('throws source_unavailable instead of returning truncated metadata when core CO-OPS catalogs fail while type=currents succeeds', async () => {
+    vi.spyOn(getNdbcService(), 'getActiveStations').mockResolvedValue([NDBC_BUOY]);
+    let coreStatus = 404;
+    const http = installCoopsFake((_endpoint, url) => {
+      const type = url.searchParams.get('type');
+      if (type === 'currents') return Response.json({ stations: CURRENTS_FIXTURE.stations });
+      return new Response('down', { status: coreStatus });
+    });
+    try {
+      // Dual-role cb0102 must not masquerade as a capability-less, bin-less, stateless record.
+      const dualErr = await read('cb0102').catch((e: unknown) => e);
+      expect(dualErr).toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: { reason: 'source_unavailable', unread_sources: ['coops'] },
+      });
+
+      // Meter-only mi0101 depends on core catalogs for derived state, so it also fails source_unavailable.
+      const meterErr = await read('mi0101').catch((e: unknown) => e);
+      expect(meterErr).toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: { reason: 'source_unavailable', unread_sources: ['coops'] },
+      });
+
+      // Throttled core catalogs carry the wait recovery hint.
+      coreStatus = 403;
+      const throttledErr = await read('cb0102').catch((e: unknown) => e);
+      expect(throttledErr).toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: {
+          reason: 'source_unavailable',
+          unread_sources: ['coops'],
+          recovery: { hint: expect.stringContaining('couple of minutes') },
+        },
+      });
+
+      // Surviving NDBC catalog still resolves NDBC stations cleanly.
+      const ndbc = await read('46041');
+      expect(ndbc).toMatchObject({ station_id: '46041', source: 'ndbc' });
+    } finally {
+      http.restore();
+    }
   });
 });

@@ -1,0 +1,32 @@
+{
+  "count": 1,
+  "units": null,
+  "stations": [
+    {
+      "currentpredictionoffsets": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/ACT4176_1/currentpredictionoffsets.json"
+      },
+      "currbin": 1,
+      "type": "S",
+      "depth": null,
+      "depthType": "U",
+      "timezone_offset": "",
+      "harmonicConstituents": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/ACT4176/harcon.json"
+      },
+      "id": "ACT4176",
+      "name": "Maurice River entrance",
+      "lat": 39.21667,
+      "lng": -75.045,
+      "affiliations": "",
+      "portscode": "",
+      "products": null,
+      "disclaimers": null,
+      "notices": null,
+      "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/ACT4176.json",
+      "expand": "currentpredictionoffsets,harcon",
+      "tideType": ""
+    }
+  ],
+  "self": null
+}

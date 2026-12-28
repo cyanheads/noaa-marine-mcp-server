@@ -9,6 +9,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { noaaMarineGetCurrents } from '@/mcp-server/tools/definitions/noaa-marine-get-currents.tool.js';
+import { noaaMarineGetFloodDays } from '@/mcp-server/tools/definitions/noaa-marine-get-flood-days.tool.js';
 import { noaaMarineGetMonthlyMeans } from '@/mcp-server/tools/definitions/noaa-marine-get-monthly-means.tool.js';
 import { noaaMarineGetTidePredictions } from '@/mcp-server/tools/definitions/noaa-marine-get-tide-predictions.tool.js';
 import { noaaMarineGetWaterLevel } from '@/mcp-server/tools/definitions/noaa-marine-get-water-level.tool.js';
@@ -69,7 +70,7 @@ describe('stationNameGuard', () => {
   );
 });
 
-/** The four CO-OPS-ID tools, each with valid non-ID arguments and its station search type. */
+/** The five CO-OPS-ID tools, each with valid non-ID arguments and its station search type. */
 const TOOLS = [
   {
     name: 'noaa_marine_get_tide_predictions',
@@ -80,6 +81,7 @@ const TOOLS = [
         end_date: '2026-12-06',
       }),
     kind: 'tide',
+    endpoint: 'data' as const,
   },
   {
     name: 'noaa_marine_get_water_level',
@@ -90,6 +92,7 @@ const TOOLS = [
         end_date: '2026-11-06',
       }),
     kind: 'water_level',
+    endpoint: 'data' as const,
   },
   {
     name: 'noaa_marine_get_monthly_means',
@@ -100,6 +103,18 @@ const TOOLS = [
         end_date: '2025-03-31',
       }),
     kind: 'water_level',
+    endpoint: 'data' as const,
+  },
+  {
+    name: 'noaa_marine_get_flood_days',
+    run: (station_id: string) =>
+      runToolContract(noaaMarineGetFloodDays, {
+        station_id,
+        begin_year: 2022,
+        end_year: 2022,
+      }),
+    kind: 'water_level',
+    endpoint: 'htf_annual' as const,
   },
   {
     name: 'noaa_marine_get_currents',
@@ -110,6 +125,7 @@ const TOOLS = [
         end_date: '2026-12-06',
       }),
     kind: 'current',
+    endpoint: 'data' as const,
   },
 ] as const;
 
@@ -117,7 +133,7 @@ type ErrorEnvelope = {
   error: { code: number; data?: { reason?: string; recovery?: { hint?: string } } };
 };
 
-describe.each(TOOLS)('$name station_id place-name check', ({ run, kind }) => {
+describe.each(TOOLS)('$name station_id place-name check', ({ run, kind, endpoint }) => {
   beforeEach(() => {
     vi.restoreAllMocks();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -157,9 +173,10 @@ describe.each(TOOLS)('$name station_id place-name check', ({ run, kind }) => {
   });
 
   it('still sends a digit-bearing unknown ID to CO-OPS', async () => {
-    const http = installCoopsFake((endpoint) => {
-      if (endpoint === 'catalog') return Response.json({ stations: [] });
-      if (endpoint === 'details') return Response.json({ error: 'not found' }, { status: 404 });
+    const http = installCoopsFake((ep) => {
+      if (ep === 'catalog') return Response.json({ stations: [] });
+      if (ep === 'details') return Response.json({ error: 'not found' }, { status: 404 });
+      if (ep === 'htf_annual') return Response.json({ count: 0, AnnualFloodCount: [] });
       return Response.json(
         {
           error: { message: 'The station is not a valid station or there is system error.' },
@@ -171,8 +188,8 @@ describe.each(TOOLS)('$name station_id place-name check', ({ run, kind }) => {
       const result = await run('XQZ1234');
       const { error } = result.structuredContent as ErrorEnvelope;
 
-      expect(callsTo(http, 'data').length).toBeGreaterThan(0);
-      expect(callsTo(http, 'data')[0]?.searchParams.get('station')).toBe('XQZ1234');
+      expect(callsTo(http, endpoint).length).toBeGreaterThan(0);
+      expect(callsTo(http, endpoint)[0]?.searchParams.get('station')).toBe('XQZ1234');
       expect(error.data?.reason).toBe('station_not_found');
     } finally {
       http.restore();

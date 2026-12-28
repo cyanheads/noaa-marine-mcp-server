@@ -12,9 +12,31 @@ import {
   serviceUnavailable,
 } from '@cyanheads/mcp-ts-core/errors';
 import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
-import { fetchWithTimeout, withRetry } from '@cyanheads/mcp-ts-core/utils';
+import { BoundedCache, fetchWithTimeout, withRetry } from '@cyanheads/mcp-ts-core/utils';
 import type { ServerConfig } from '@/config/server-config.js';
+import {
+  CURRENT_METER_BUDGET_MS,
+  type CurrentMeterMetadata,
+  type CurrentMeterRead,
+  cleanStationName,
+  parseCurrentMeterMetadata,
+} from './current-meter.js';
 import { validateCoopsDateRange } from './date-range.js';
+import {
+  HTF_ANNUAL_URL,
+  HTF_OPTIONAL_BUDGET_MS,
+  HTF_OUTLOOK_URL,
+  HTF_PRIMARY_TIMEOUT_MS,
+  HTF_PROJECTION_DECADAL_URL,
+  type HtfOutlookCachedOutcome,
+  type HtfOutlookRead,
+  type HtfProjectionsCachedOutcome,
+  type HtfProjectionsRead,
+  type ParsedAnnualFloodData,
+  parseAnnualFloodCounts,
+  parseHtfAnnualOutlook,
+  parseHtfDecadalProjections,
+} from './flood-days.js';
 import {
   readSeaLevelTrends,
   SEA_LEVEL_TRENDS_BUDGET_MS,
@@ -24,13 +46,23 @@ import {
   stationTrend,
   type TrendUnitSystem,
 } from './sea-level-trend.js';
+import { normalizeStationDisclaimers } from './station-disclaimers.js';
 import { type CoopsCatalogs, resolveStationStates, type StationState } from './station-state.js';
+import {
+  parseTopTenWaterLevels,
+  TOP_TEN_WATER_LEVELS_BUDGET_MS,
+  TOP_TEN_WATER_LEVELS_URL,
+  type TopTenCachedOutcome,
+  type TopTenUnitSystem,
+  type TopTenWaterLevelsRead,
+} from './top-ten-water-levels.js';
 import type {
   CoopsCurrent6MinRow,
   CoopsCurrentRow,
   CoopsDataRow,
   CoopsErrorResponse,
   CoopsMonthlyMeanRow,
+  CoopsObservedCurrentRow,
   CoopsPredictionRow,
   CoopsStation,
   CoopsStationListResponse,
@@ -42,6 +74,7 @@ const TIDE_INTERVALS = { hilo: 'hilo', '6min': '6', hourly: 'h' } as const;
 /**
  * The failure CO-OPS described, decoded from its message text.
  *
+ *   'bin_required'               — a currents survey requires an explicit bin number
  *   'bin_unavailable'            — the station does not publish the requested depth bin
  *   'date_range_exceeded'        — the range exceeds the product's retrieval limit
  *   'datum_unavailable'          — the station or product does not carry the requested datum
@@ -54,6 +87,7 @@ const TIDE_INTERVALS = { hilo: 'hilo', '6min': '6', hourly: 'h' } as const;
  *   'station_error'              — the station ID was rejected as unknown or invalid
  */
 export type CoopsReason =
+  | 'bin_required'
   | 'bin_unavailable'
   | 'date_range_exceeded'
   | 'datum_unavailable'
@@ -165,6 +199,15 @@ function classifyCoopsMessage(
     };
   }
 
+  // Currents survey stations reject omitted bin with a specific "cannot be null or empty"
+  // phrasing that also starts with "Wrong Bin Number:" — check it before the generic bin rule.
+  if (
+    lower.includes('cannot be null or empty for the currents survey') ||
+    (lower.includes('bin number') && lower.includes('cannot be null or empty'))
+  ) {
+    return { reason: 'bin_required' };
+  }
+
   const binMatch = BIN_LIST_PATTERN.exec(message);
   if (binMatch?.[1] !== undefined) {
     const availableBins = binMatch[1]
@@ -172,6 +215,9 @@ function classifyCoopsMessage(
       .map((part) => Number.parseInt(part.trim(), 10))
       .filter((bin) => Number.isInteger(bin));
     return { reason: 'bin_unavailable', ...(availableBins.length > 0 ? { availableBins } : {}) };
+  }
+  if (lower.includes('wrong bin number')) {
+    return { reason: 'bin_unavailable' };
   }
 
   // A blanket refusal for the whole class of station, at every datum — not a datum problem and
@@ -227,6 +273,7 @@ function classifyCoopsMessage(
   if (
     lower.includes('wrong station id') ||
     lower.includes('station not available') ||
+    lower.includes('not a valid station') ||
     lower.includes('no data found') ||
     lower.includes('invalid station')
   ) {
@@ -347,6 +394,16 @@ export type GaugeLookup =
   | { kind: 'no_gauge'; tideStation?: CoopsStation }
   | { kind: 'unknown' };
 
+/**
+ * Outcome of checking CO-OPS catalogs (`waterlevels`, `historicwl`, `tidepredictions`) after
+ * `htf_annual.json` returns an empty `AnnualFloodCount[]`:
+ *
+ * - `'known'`     — listed in at least one catalog (case-insensitive)
+ * - `'not_found'` — all three catalogs answered and none listed the station ID
+ * - `'unknown'`   — not found in the catalogs that answered, and at least one catalog failed
+ */
+export type FloodStationCatalogCheck = 'known' | 'not_found' | 'unknown';
+
 /** `A`, `A or B`, `A, B, or C`. */
 function joinOr(items: readonly string[]): string {
   if (items.length <= 2) return items.join(' or ');
@@ -407,13 +464,14 @@ export function retiredGaugeHint(station: CoopsStation | undefined): string {
   return `Find a nearby active gauge with noaa_marine_find_stations${coordinates} and types=["water_level"].`;
 }
 
-// --- Station flood levels ---
+// --- Station metadata records ---
 
 /**
- * How long the flood-level read waits on CO-OPS. It runs after the observed series has already
- * succeeded and only adds to that answer, so it gives up after a few seconds rather than hold it.
+ * How long a per-station mdapi metadata read waits on CO-OPS. It runs after the primary series
+ * has already succeeded and only adds to that answer, so it gives up after a few seconds rather
+ * than holding the call.
  */
-const FLOOD_DATA_BUDGET_MS = 5_000;
+const STATION_RECORD_BUDGET_MS = 5_000;
 
 /** A level CO-OPS has not set for the station arrives as null. */
 const floodLevel = z.number().nullish();
@@ -429,19 +487,42 @@ const floodLevelsRecord = z.object({
   action: floodLevel,
 });
 
-/** One station's mdapi record, read with `expand=floodlevels,datums&units=metric`. */
-const stationFloodRecord = z.object({
+/** One disclaimer object in `stations[0].disclaimers.disclaimers[]`. */
+const stationDisclaimerEntry = z.object({
+  name: z.string().nullish(),
+  text: z.string().nullish(),
+});
+
+/** One station's mdapi record, read with `expand=floodlevels,datums,disclaimers&units=metric`. */
+const stationRecord = z.object({
   stations: z.tuple([
     z.object({
       id: z.string(),
       greatlakes: z.boolean(),
+      observedst: z.boolean().nullish(),
       floodlevels: floodLevelsRecord.nullable(),
       datums: z
         .object({
+          epoch: z.string().nullish(),
           units: z.literal('meters'),
           datums: z.array(z.object({ name: z.string(), value: z.number().nullable() })).nullable(),
         })
         .nullable(),
+      disclaimers: z
+        .object({
+          disclaimers: z.array(stationDisclaimerEntry).nullish(),
+        })
+        .nullish(),
+    }),
+  ]),
+});
+
+/** Bare mdapi station record (`stations/{id}.json`), carrying only ID and `observedst`. */
+const stationObservedDstRecord = z.object({
+  stations: z.tuple([
+    z.object({
+      id: z.string(),
+      observedst: z.boolean().nullish(),
     }),
   ]),
 });
@@ -452,22 +533,31 @@ export type FloodLevelKey = keyof z.infer<typeof floodLevelsRecord>;
 /** The flood levels in CO-OPS's order — NOS minor to major, NWS minor to major, then action. */
 export const FLOOD_LEVEL_KEYS: readonly FloodLevelKey[] = floodLevelsRecord.keyof().options;
 
-/** A station's flood levels and datum planes, in meters above its station datum (STND). */
-export interface StationFloodData {
+/**
+ * A station's mdapi metadata: flood levels and datum planes in meters above its station datum
+ * (STND), tidal datum epoch, normalized station disclaimers, and daylight-saving flag.
+ */
+export interface StationRecord {
+  /** Trimmed `datums.epoch` (e.g. `"1983-2001"`), or null when absent or blank. */
+  datumEpoch: string | null;
   /** Height of each plane in the station's datums list, by its list name; null values left out. */
   datums: ReadonlyMap<string, number>;
+  /** Normalized plain-text station disclaimers from `stations[0].disclaimers.disclaimers[]`. */
+  disclaimers: readonly string[];
   /** The levels CO-OPS publishes for the station, or null when it publishes none. */
   floodLevels: Readonly<Partial<Record<FloodLevelKey, number>>> | null;
   greatLakes: boolean;
+  /** Whether the station keeps daylight time, or null when omitted from the station record. */
+  observedst: boolean | null;
 }
 
 /**
- * The flood-level read's outcome. `failed` is every way the read produced no usable record — a
- * non-2xx, a timeout, a body that is not the station's record — with `throttled` set for the
+ * The station metadata read's outcome. `failed` is every way the read produced no usable record —
+ * a non-2xx, a timeout, a body that is not the station's record — with `throttled` set for the
  * HTTP 403 CO-OPS sends while it throttles this address.
  */
-export type StationFloodRead =
-  { kind: 'read'; data: StationFloodData } | { kind: 'failed'; throttled: boolean };
+export type StationRecordRead =
+  { kind: 'read'; data: StationRecord } | { kind: 'failed'; throttled: boolean };
 
 /** Where a datum's zero sits in a station record. */
 type DatumPlane =
@@ -504,7 +594,7 @@ export type WaterLevelDatum = keyof typeof FLOOD_DATUM_PLANES;
  * Great Lakes.
  */
 export function datumZeroAboveStnd(
-  data: StationFloodData,
+  data: StationRecord,
   datum: WaterLevelDatum,
 ): number | undefined {
   const plane: DatumPlane = FLOOD_DATUM_PLANES[datum];
@@ -521,7 +611,7 @@ export function datumZeroAboveStnd(
 export class CoopsService {
   private readonly applicationId: string;
   private readonly stationCache = new Map<CoopsStationType, CacheEntry>();
-  /** The resolved states, and the three catalog lists they were resolved from. */
+  /** The resolved states, and the catalog lists they were resolved from. */
   private resolvedStates?: { catalogs: CoopsCatalogs; states: ReadonlyMap<string, StationState> };
 
   // AppConfig and StorageService accepted for init-pattern consistency; not used at runtime
@@ -586,11 +676,70 @@ export class CoopsService {
   ): Promise<CoopsStation | null | undefined> {
     try {
       const stations = await this.getStations(type, ctx, deadline);
-      return stations.find((s) => s.id === stationId) ?? null;
+      const target = stationId.toUpperCase();
+      return stations.find((s) => s.id.toUpperCase() === target) ?? null;
     } catch (err) {
       if (ctx.signal.aborted) throw err;
       return;
     }
+  }
+
+  /**
+   * Best-effort lookup of a station name from `currentpredictions` then `currents`, used when
+   * `product=currents` returns `"null"` or blank `metadata.name` and mdapi metadata could not
+   * supply a name. Caller cancellation propagates.
+   */
+  async findCurrentStationName(stationId: string, ctx: Context): Promise<string | undefined> {
+    const deadline = lookupDeadline(ctx);
+    for (const type of ['currentpredictions', 'currents'] as const) {
+      const row = await this.findStation(type, stationId, ctx, deadline);
+      const name = cleanStationName(row?.name);
+      if (name) return name;
+    }
+    return undefined;
+  }
+
+  /**
+   * Whether the non-meter CO-OPS catalogs confirm `stationId` is a known CO-OPS station that is
+   * not an active current meter. Best-effort under one deadline; returns false when catalogs
+   * cannot confirm it, and propagates caller cancellation.
+   */
+  async isKnownNonMeterStation(stationId: string, ctx: Context): Promise<boolean> {
+    const deadline = lookupDeadline(ctx);
+    const activeMeter = await this.findStation('currents', stationId, ctx, deadline);
+    if (activeMeter) return false;
+    for (const type of [
+      'waterlevels',
+      'tidepredictions',
+      'currentpredictions',
+      'historicwl',
+    ] as const) {
+      const row = await this.findStation(type, stationId, ctx, deadline);
+      if (row) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Checks `waterlevels`, `historicwl`, and `tidepredictions` (case-insensitively) under one
+   * shared lookup deadline to distinguish an uncovered real CO-OPS station (`'known'`) from an
+   * unknown station ID (`'not_found'`) when `htf_annual.json` returns `[]`. Short-circuits on
+   * the first match; returns `'unknown'` if any catalog could not be read so callers never
+   * misreport an unreachable catalog as `station_not_found`. Caller cancellation propagates.
+   */
+  async checkFloodStationCatalogs(
+    stationId: string,
+    ctx: Context,
+  ): Promise<FloodStationCatalogCheck> {
+    ctx.signal.throwIfAborted();
+    const deadline = lookupDeadline(ctx);
+    let anyUnavailable = false;
+    for (const type of ['waterlevels', 'historicwl', 'tidepredictions'] as const) {
+      const row = await this.findStation(type, stationId, ctx, deadline);
+      if (row) return 'known';
+      if (row === undefined) anyUnavailable = true;
+    }
+    return anyUnavailable ? 'unknown' : 'not_found';
   }
 
   /**
@@ -636,7 +785,7 @@ export class CoopsService {
   ): Promise<string | undefined> {
     try {
       signal.throwIfAborted();
-      const url = `${MDAPI_STATIONS}/${encodeURIComponent(stationId)}/details.json`;
+      const url = `${MDAPI_STATIONS}/${encodeURIComponent(stationId)}/details.json?application=${encodeURIComponent(this.applicationId)}`;
       const response = await fetchWithTimeout(url, CATALOG_LOOKUP_BUDGET_MS, ctx, { signal });
       const details = stationDetails.safeParse(await response.json());
       signal.throwIfAborted();
@@ -653,68 +802,411 @@ export class CoopsService {
   }
 
   /**
-   * Station ID → its parsed flood levels and datum planes, kept for the catalog lifetime. The
-   * caller reads only for a station whose observed series came back, so the map holds at most
-   * CO-OPS's water-level stations.
+   * Station ID (uppercased) → parsed station record (`floodlevels`, `datums`, `disclaimers`,
+   * `observedst`), kept for 6 hours. Operational failures throw inside `getOrLoad` and are never
+   * cached; concurrent callers for the same station share one in-flight read.
    */
-  private readonly floodDataCache = new Map<
-    string,
-    { data: StationFloodData; fetchedAt: number }
-  >();
+  private readonly stationRecordCache = new BoundedCache<StationRecord>({
+    name: 'coops-station-record',
+    maxBytes: 4 * 1024 * 1024,
+    ttlMs: CACHE_TTL_MS,
+  });
 
   /**
-   * One station's flood levels and datum planes, from its mdapi record in meters. Best-effort: one
-   * request within {@link FLOOD_DATA_BUDGET_MS}, never retried, and a failure comes back as
-   * `failed` rather than thrown — the caller's cancellation, and any error that is not about the
-   * upstream answer, propagate. A record that reads is cached per station for the catalog
-   * lifetime, whether or not it publishes levels; a failure is not.
+   * One station's mdapi metadata (`expand=floodlevels,datums,disclaimers&units=metric`): flood
+   * levels, datum planes, tidal datum epoch, normalized station disclaimers (from
+   * `stations[0].disclaimers.disclaimers[]` only — real-time `notices` stay out of the 6-hour
+   * cache), and `observedst`. Best-effort: one request within {@link STATION_RECORD_BUDGET_MS},
+   * never retried, failures uncached and returned as `failed`; caller cancellation propagates.
    */
-  async readStationFloodData(stationId: string, ctx: Context): Promise<StationFloodRead> {
-    const cached = this.floodDataCache.get(stationId);
-    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-      return { kind: 'read', data: cached.data };
-    }
-
-    let body: unknown;
+  async readStationRecord(stationId: string, ctx: Context): Promise<StationRecordRead> {
+    const key = stationId.toUpperCase();
     try {
-      const url = `${MDAPI_STATIONS}/${encodeURIComponent(stationId)}.json?expand=floodlevels,datums&units=metric&application=${encodeURIComponent(this.applicationId)}`;
-      const response = await fetchWithTimeout(url, FLOOD_DATA_BUDGET_MS, ctx, {
-        signal: ctx.signal,
-      });
-      body = JSON.parse(await response.text());
+      const data = await this.stationRecordCache.getOrLoad(
+        key,
+        async (signal) => {
+          // Yield one microtask so BoundedCache attaches the caller's abort listener before
+          // fetch runs (prevents a synchronous abort inside fetch from missing the listener).
+          await Promise.resolve();
+          signal.throwIfAborted();
+          const url = `${MDAPI_STATIONS}/${encodeURIComponent(stationId)}.json?expand=floodlevels,datums,disclaimers&units=metric&application=${encodeURIComponent(this.applicationId)}`;
+          const response = await fetchWithTimeout(url, STATION_RECORD_BUDGET_MS, ctx, { signal });
+          const text = await response.text();
+          this.detectHtmlError(text);
+          const parsed = stationRecord.safeParse(JSON.parse(text));
+          const station = parsed.success ? parsed.data.stations[0] : undefined;
+          if (!station || station.id.toUpperCase() !== key) {
+            ctx.log.warning('CO-OPS station record did not parse as the requested station', {
+              stationId,
+            });
+            throw serviceUnavailable(
+              'CO-OPS station record did not parse as the requested station',
+            );
+          }
+
+          const floodLevels: Partial<Record<FloodLevelKey, number>> = {};
+          for (const floodKey of FLOOD_LEVEL_KEYS) {
+            const level = station.floodlevels?.[floodKey];
+            if (typeof level === 'number') floodLevels[floodKey] = level;
+          }
+          return {
+            datumEpoch: station.datums?.epoch?.trim() || null,
+            datums: new Map(
+              (station.datums?.datums ?? []).flatMap(({ name, value }) =>
+                value === null ? [] : [[name, value] as const],
+              ),
+            ),
+            disclaimers: normalizeStationDisclaimers(station.disclaimers?.disclaimers),
+            floodLevels: Object.keys(floodLevels).length > 0 ? floodLevels : null,
+            greatLakes: station.greatlakes,
+            observedst: station.observedst ?? null,
+          };
+        },
+        { signal: ctx.signal },
+      );
+      return { kind: 'read', data };
     } catch (err) {
       return failedRead(err, ctx, err instanceof McpError || err instanceof SyntaxError);
     }
-
-    const parsed = stationFloodRecord.safeParse(body);
-    const station = parsed.success ? parsed.data.stations[0] : undefined;
-    if (station?.id !== stationId) {
-      ctx.log.warning('CO-OPS station record did not parse as the requested station', {
-        stationId,
-      });
-      return { kind: 'failed', throttled: false };
-    }
-
-    const floodLevels: Partial<Record<FloodLevelKey, number>> = {};
-    for (const key of FLOOD_LEVEL_KEYS) {
-      const level = station.floodlevels?.[key];
-      if (typeof level === 'number') floodLevels[key] = level;
-    }
-    const data: StationFloodData = {
-      datums: new Map(
-        (station.datums?.datums ?? []).flatMap(({ name, value }) =>
-          value === null ? [] : [[name, value] as const],
-        ),
-      ),
-      floodLevels: Object.keys(floodLevels).length > 0 ? floodLevels : null,
-      greatLakes: station.greatlakes,
-    };
-    this.floodDataCache.set(stationId, { data, fetchedAt: Date.now() });
-    return { kind: 'read', data };
   }
 
   /**
-   * Station ID → resolved state for the three catalog lists `getStations` returned. The lists are
+   * `(station_id, datum, units)` → parsed DPAPI `toptenwaterlevels` outcome, cached for 6 hours.
+   * Transport, HTTP, timeout, HTML, and schema/JSON failures throw inside `getOrLoad` and are
+   * never cached.
+   */
+  private readonly topTenCache = new BoundedCache<TopTenCachedOutcome>({
+    name: 'coops-top-ten',
+    maxBytes: 4 * 1024 * 1024,
+    ttlMs: CACHE_TTL_MS,
+  });
+
+  /**
+   * Reads up to ten historical highest water levels for a station, datum, and unit system from
+   * CO-OPS DPAPI (`toptenwaterlevels`). Best-effort: one request within
+   * {@link TOP_TEN_WATER_LEVELS_BUDGET_MS}, never retried, cached 6 hours per
+   * `(station_id, datum, units)` on deterministic parsed outcomes (`ok`, `empty`,
+   * `unsupported_datum`, `mismatch`); operational failures are uncached and returned as `failed`.
+   * Caller cancellation propagates untouched.
+   */
+  async readTopTenWaterLevels(
+    stationId: string,
+    datum: WaterLevelDatum,
+    units: TopTenUnitSystem,
+    ctx: Context,
+  ): Promise<TopTenWaterLevelsRead> {
+    const key = `${stationId.trim().toUpperCase()}:${datum}:${units}`;
+    try {
+      return await this.topTenCache.getOrLoad(
+        key,
+        async (signal) => {
+          await Promise.resolve();
+          signal.throwIfAborted();
+          const params = new URLSearchParams({
+            name: 'toptenwaterlevels',
+            station: stationId,
+            units,
+            datum,
+            application: this.applicationId,
+          });
+          const url = `${TOP_TEN_WATER_LEVELS_URL}?${params}`;
+          const response = await fetchWithTimeout(url, TOP_TEN_WATER_LEVELS_BUDGET_MS, ctx, {
+            signal,
+          });
+          const text = await response.text();
+          this.detectHtmlError(text);
+          return parseTopTenWaterLevels(text, { stationId, datum, units });
+        },
+        { signal: ctx.signal },
+      );
+    } catch (err) {
+      return failedRead(err, ctx, err instanceof McpError || err instanceof SyntaxError);
+    }
+  }
+
+  /**
+   * Station ID (uppercased) → parsed `htf_annual.json` annual flood-day counts, cached for 6
+   * hours. Operational failures (HTTP errors, 403 throttling, timeouts, HTML, malformed payloads)
+   * throw inside `getOrLoad` and are never cached; concurrent callers share one in-flight read.
+   */
+  private readonly htfAnnualCache = new BoundedCache<ParsedAnnualFloodData>({
+    name: 'coops-htf-annual',
+    maxBytes: 4 * 1024 * 1024,
+    ttlMs: CACHE_TTL_MS,
+  });
+
+  /**
+   * Station ID (uppercased) → parsed `htf_met_year_annual_outlook.json` outcome (`ok` or `empty`),
+   * cached for 6 hours. Operational failures throw inside `getOrLoad` and stay uncached.
+   */
+  private readonly htfOutlookCache = new BoundedCache<HtfOutlookCachedOutcome>({
+    name: 'coops-htf-outlook',
+    maxBytes: 2 * 1024 * 1024,
+    ttlMs: CACHE_TTL_MS,
+  });
+
+  /**
+   * Station ID (uppercased) → parsed `htf_projection_decadal.json` outcome (`ok` or `empty`),
+   * cached for 6 hours. Operational failures throw inside `getOrLoad` and stay uncached.
+   */
+  private readonly htfProjectionsCache = new BoundedCache<HtfProjectionsCachedOutcome>({
+    name: 'coops-htf-projections',
+    maxBytes: 4 * 1024 * 1024,
+    ttlMs: CACHE_TTL_MS,
+  });
+
+  /**
+   * Primary High Tide Flooding read (`htf_annual.json?station={id}`): retried on transient
+   * failures via `withRetry`, cached 6 hours per station ID (case-insensitive) on valid parsed
+   * JSON (including empty `AnnualFloodCount: []`), with HTTP 403 mapped to `upstream_throttled`
+   * after `withRetry` (never retried). Caller cancellation propagates untouched.
+   */
+  async fetchAnnualFloodCounts(stationId: string, ctx: Context): Promise<ParsedAnnualFloodData> {
+    ctx.signal.throwIfAborted();
+    const key = stationId.trim().toUpperCase();
+    return await this.htfAnnualCache.getOrLoad(
+      key,
+      async (signal) => {
+        await Promise.resolve();
+        signal.throwIfAborted();
+        return await withRetry(
+          async () => {
+            const params = new URLSearchParams({
+              station: stationId,
+              application: this.applicationId,
+            });
+            const url = `${HTF_ANNUAL_URL}?${params}`;
+            const response = await fetchWithTimeout(url, HTF_PRIMARY_TIMEOUT_MS, ctx, { signal });
+            const text = await response.text();
+            this.detectHtmlError(text);
+            return parseAnnualFloodCounts(text, stationId);
+          },
+          {
+            operation: 'CoopsService.fetchAnnualFloodCounts',
+            context: ctx,
+            baseDelayMs: 1000,
+            maxRetries: 3,
+            signal,
+          },
+        ).catch((err: unknown) => {
+          throw throttledError(err) ?? err;
+        });
+      },
+      { signal: ctx.signal },
+    );
+  }
+
+  /**
+   * Best-effort read of the latest meteorological-year (May–April) HTF annual outlook
+   * (`htf_met_year_annual_outlook.json`). Single 5-second request, never retried, cached 6 hours
+   * on valid `ok` / `empty` responses; operational failures are uncached and returned as `failed`.
+   * Caller cancellation propagates untouched.
+   */
+  async readHtfAnnualOutlook(stationId: string, ctx: Context): Promise<HtfOutlookRead> {
+    ctx.signal.throwIfAborted();
+    const key = stationId.trim().toUpperCase();
+    try {
+      return await this.htfOutlookCache.getOrLoad(
+        key,
+        async (signal) => {
+          await Promise.resolve();
+          signal.throwIfAborted();
+          const params = new URLSearchParams({
+            station: stationId,
+            application: this.applicationId,
+          });
+          const url = `${HTF_OUTLOOK_URL}?${params}`;
+          const response = await fetchWithTimeout(url, HTF_OPTIONAL_BUDGET_MS, ctx, { signal });
+          const text = await response.text();
+          this.detectHtmlError(text);
+          return parseHtfAnnualOutlook(text, stationId);
+        },
+        { signal: ctx.signal },
+      );
+    } catch (err) {
+      return failedRead(err, ctx, err instanceof McpError || err instanceof SyntaxError);
+    }
+  }
+
+  /**
+   * Best-effort read of decadal HTF projections (`htf_projection_decadal.json`, 2020–2100 across
+   * five SLR scenarios). Single 5-second request, never retried, cached 6 hours on valid `ok` /
+   * `empty` responses; operational failures (including HTTP 500 HTML) are uncached and returned as
+   * `failed`. Caller cancellation propagates untouched.
+   */
+  async readHtfDecadalProjections(stationId: string, ctx: Context): Promise<HtfProjectionsRead> {
+    ctx.signal.throwIfAborted();
+    const key = stationId.trim().toUpperCase();
+    try {
+      return await this.htfProjectionsCache.getOrLoad(
+        key,
+        async (signal) => {
+          await Promise.resolve();
+          signal.throwIfAborted();
+          const params = new URLSearchParams({
+            station: stationId,
+            application: this.applicationId,
+          });
+          const url = `${HTF_PROJECTION_DECADAL_URL}?${params}`;
+          const response = await fetchWithTimeout(url, HTF_OPTIONAL_BUDGET_MS, ctx, { signal });
+          const text = await response.text();
+          this.detectHtmlError(text);
+          return parseHtfDecadalProjections(text, stationId);
+        },
+        { signal: ctx.signal },
+      );
+    } catch (err) {
+      return failedRead(err, ctx, err instanceof McpError || err instanceof SyntaxError);
+    }
+  }
+
+  /**
+   * Station ID (uppercased) → parsed current-meter metadata (`expand=deployments,bins`), cached
+   * for 6 hours. Operational failures throw inside `getOrLoad` and are never cached; concurrent
+   * callers for the same station share one in-flight read.
+   */
+  private readonly currentMeterCache = new BoundedCache<CurrentMeterMetadata>({
+    name: 'coops-current-meter',
+    maxBytes: 4 * 1024 * 1024,
+    ttlMs: CACHE_TTL_MS,
+  });
+
+  /**
+   * One station's current-meter metadata (`mdapi/prod/webapi/stations/{id}.json?expand=deployments,bins`):
+   * top-level deployment dates, bin depths (in meters), default `real_time_bin`, `observedst`,
+   * and whether the station has current-meter `deployments`/`bins`. Best-effort: 5-second timeout,
+   * never retried, cached 6 hours on valid parsed station records; operational failures are
+   * uncached and returned as `failed`. Caller cancellation propagates untouched.
+   */
+  async readCurrentMeterMetadata(stationId: string, ctx: Context): Promise<CurrentMeterRead> {
+    const key = stationId.toUpperCase();
+    try {
+      const data = await this.currentMeterCache.getOrLoad(
+        key,
+        async (signal) => {
+          await Promise.resolve();
+          signal.throwIfAborted();
+          const url = `${MDAPI_STATIONS}/${encodeURIComponent(stationId)}.json?expand=deployments,bins&application=${encodeURIComponent(this.applicationId)}`;
+          const response = await fetchWithTimeout(url, CURRENT_METER_BUDGET_MS, ctx, { signal });
+          const text = await response.text();
+          this.detectHtmlError(text);
+          const parsed = parseCurrentMeterMetadata(text, stationId);
+          if (!parsed) {
+            ctx.log.warning('CO-OPS current-meter record did not parse as the requested station', {
+              stationId,
+            });
+            throw serviceUnavailable(
+              'CO-OPS current-meter record did not parse as the requested station',
+            );
+          }
+          return parsed;
+        },
+        { signal: ctx.signal },
+      );
+      return { kind: 'read', data };
+    } catch (err) {
+      return failedRead(err, ctx, err instanceof McpError || err instanceof SyntaxError);
+    }
+  }
+
+  /**
+   * Station ID (uppercased) → `observedst` flag from bare `stations/{id}.json` reads, cached for
+   * the catalog lifetime. Operational failures throw inside `getOrLoad` and are never cached;
+   * a valid station record that omits `observedst` caches `null`.
+   */
+  private readonly stationDstCache = new BoundedCache<boolean | null>({
+    name: 'coops-station-dst',
+    maxBytes: 256 * 1024,
+    ttlMs: CACHE_TTL_MS,
+  });
+
+  /**
+   * Reads a station's `observedst` flag from already-cached metadata (`stationRecordCache`,
+   * `currentMeterCache`, `stationDstCache`, or cached `waterlevels`/`historicwl`/`currents`
+   * catalogs) with zero upstream requests. Returns `null` when no non-expired cache entry carries
+   * a boolean value.
+   */
+  cachedStationObservedDst(stationId: string): boolean | null {
+    const now = Date.now();
+    const key = stationId.toUpperCase();
+
+    const record = this.stationRecordCache.get(key);
+    if (record && record.observedst !== null) {
+      return record.observedst;
+    }
+
+    const meter = this.currentMeterCache.get(key);
+    if (meter && meter.observedst !== null) {
+      return meter.observedst;
+    }
+
+    const cachedDst = this.stationDstCache.get(key);
+    if (typeof cachedDst === 'boolean') return cachedDst;
+
+    for (const type of ['waterlevels', 'historicwl', 'currents'] as const) {
+      const entry = this.stationCache.get(type);
+      if (!entry || now - entry.fetchedAt >= CACHE_TTL_MS) continue;
+      const match = entry.stations.find((s) => s.id.toUpperCase() === key);
+      if (typeof match?.observedst === 'boolean') return match.observedst;
+    }
+
+    return null;
+  }
+
+  /**
+   * Whether a station observes daylight saving time (`observedst`). Checks already-cached
+   * `stationRecordCache`, `currentMeterCache`, `stationDstCache`, and
+   * `waterlevels`/`historicwl`/`currents` catalogs first; on a miss fetches bare
+   * `stations/{id}.json` (5 s budget, no retry, 6-hour cache, operational failures uncached).
+   * Returns `null` when omitted or unreadable; caller cancellation propagates.
+   */
+  async readStationObservedDst(stationId: string, ctx: Context): Promise<boolean | null> {
+    ctx.signal.throwIfAborted();
+    const cached = this.cachedStationObservedDst(stationId);
+    if (cached !== null) return cached;
+
+    const key = stationId.toUpperCase();
+    // A valid station or meter record already cached with omitted observedst settles null without
+    // spending a bare stations/{id}.json fetch.
+    if (
+      this.stationRecordCache.get(key) !== undefined ||
+      this.currentMeterCache.get(key) !== undefined
+    ) {
+      return null;
+    }
+    try {
+      return await this.stationDstCache.getOrLoad(
+        key,
+        async (signal) => {
+          await Promise.resolve();
+          signal.throwIfAborted();
+          const url = `${MDAPI_STATIONS}/${encodeURIComponent(stationId)}.json?application=${encodeURIComponent(this.applicationId)}`;
+          const response = await fetchWithTimeout(url, STATION_RECORD_BUDGET_MS, ctx, { signal });
+          const text = await response.text();
+          this.detectHtmlError(text);
+          const parsed = stationObservedDstRecord.safeParse(JSON.parse(text));
+          const station = parsed.success ? parsed.data.stations[0] : undefined;
+          if (!station || station.id.toUpperCase() !== key) {
+            ctx.log.warning('CO-OPS station record did not parse as the requested station', {
+              stationId,
+            });
+            throw serviceUnavailable(
+              'CO-OPS station record did not parse as the requested station',
+            );
+          }
+          return station.observedst ?? null;
+        },
+        { signal: ctx.signal },
+      );
+    } catch (err) {
+      if (ctx.signal.aborted) throw err;
+      if (err instanceof McpError || err instanceof SyntaxError) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * Station ID → resolved state for the catalog lists `getStations` returned. The lists are
    * the cached arrays themselves, so the same lists mean the same catalogs: the resolution is
    * reused until one of them is refetched, and recomputed once when it is.
    */
@@ -723,7 +1215,8 @@ export class CoopsService {
     if (
       cached?.catalogs.tide === catalogs.tide &&
       cached.catalogs.current === catalogs.current &&
-      cached.catalogs.waterLevel === catalogs.waterLevel
+      cached.catalogs.waterLevel === catalogs.waterLevel &&
+      cached.catalogs.currents === catalogs.currents
     ) {
       return cached.states;
     }
@@ -1111,6 +1604,56 @@ export class CoopsService {
       },
       {
         operation: 'CoopsService.fetchCurrentPredictions',
+        context: ctx,
+        baseDelayMs: 1000,
+        maxRetries: 3,
+        signal: ctx.signal,
+      },
+    ).catch((err: unknown) => this.rethrowClassified(err));
+  }
+
+  /** Fetch observed current-meter readings (`product=currents`), optionally for a specific bin. */
+  async fetchObservedCurrents(
+    params: {
+      station: string;
+      begin_date: string;
+      end_date: string;
+      time_zone: string;
+      units: string;
+      /** Depth bin to read. Omitted lets CO-OPS pick the active meter's default bin. */
+      bin?: number;
+    },
+    ctx: Context,
+  ): Promise<{
+    data: CoopsObservedCurrentRow[];
+    /** Sanitized station name from `metadata.name`, omitted when blank or literal `"null"`. */
+    stationName?: string;
+  }> {
+    return await withRetry(
+      async () => {
+        const url = this.buildDataUrl({
+          station: params.station,
+          product: 'currents',
+          begin_date: params.begin_date,
+          end_date: params.end_date,
+          time_zone: params.time_zone,
+          units: params.units,
+          format: 'json',
+          ...(params.bin !== undefined ? { bin: String(params.bin) } : {}),
+        });
+        const response = await fetchWithTimeout(url, 20_000, ctx, {
+          signal: ctx.signal,
+        });
+        const text = await response.text();
+        this.detectHtmlError(text);
+        const parsed = JSON.parse(text);
+        this.checkCoopsError(parsed);
+        const data: CoopsObservedCurrentRow[] = Array.isArray(parsed.data) ? parsed.data : [];
+        const stationName = cleanStationName(parsed.metadata?.name);
+        return { data, ...(stationName !== undefined ? { stationName } : {}) };
+      },
+      {
+        operation: 'CoopsService.fetchObservedCurrents',
         context: ctx,
         baseDelayMs: 1000,
         maxRetries: 3,

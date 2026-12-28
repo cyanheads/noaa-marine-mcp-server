@@ -13,9 +13,19 @@ const COOPS_ORIGIN = 'https://api.tidesandcurrents.noaa.gov';
 
 /**
  * Which CO-OPS endpoint a request reached. `station` is one station's mdapi record; `trends` is
- * the dpapi sea-level trend list.
+ * the dpapi sea-level trend list; `topten` is the dpapi `toptenwaterlevels` product endpoint;
+ * `htf_annual`, `htf_outlook`, and `htf_projections` are the dpapi High Tide Flooding endpoints.
  */
-export type CoopsEndpoint = 'catalog' | 'data' | 'details' | 'station' | 'trends';
+export type CoopsEndpoint =
+  | 'catalog'
+  | 'data'
+  | 'details'
+  | 'htf_annual'
+  | 'htf_outlook'
+  | 'htf_projections'
+  | 'station'
+  | 'topten'
+  | 'trends';
 
 /** Classifies a request by origin and path; undefined for anything that is not CO-OPS. */
 export function coopsEndpoint(url: string): CoopsEndpoint | undefined {
@@ -27,6 +37,12 @@ export function coopsEndpoint(url: string): CoopsEndpoint | undefined {
   if (/^\/mdapi\/prod\/webapi\/stations\/[^/]+\.json$/.test(parsed.pathname)) return 'station';
   if (parsed.pathname === '/api/prod/datagetter') return 'data';
   if (parsed.pathname === '/dpapi/prod/webapi/product/sealvltrends.json') return 'trends';
+  if (parsed.pathname === '/dpapi/prod/webapi/product.json') return 'topten';
+  if (parsed.pathname === '/dpapi/prod/webapi/htf/htf_annual.json') return 'htf_annual';
+  if (parsed.pathname === '/dpapi/prod/webapi/htf/htf_met_year_annual_outlook.json')
+    return 'htf_outlook';
+  if (parsed.pathname === '/dpapi/prod/webapi/htf/htf_projection_decadal.json')
+    return 'htf_projections';
   return undefined;
 }
 
@@ -152,6 +168,7 @@ export const STATE_CATALOGS = {
       state: 'United States of America',
     },
   ],
+  currents: [],
 } as const;
 
 /** Answers the station catalog from {@link STATE_CATALOGS}. The data endpoint is never reached. */
@@ -179,6 +196,9 @@ export function healthyCoops(endpoint: CoopsEndpoint, url: URL): Response {
         ],
       });
     }
+    if (type === 'currents') {
+      return Response.json({ stations: [] });
+    }
     return Response.json({
       stations: [
         { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, state: 'WA', type: 'R' },
@@ -186,8 +206,88 @@ export function healthyCoops(endpoint: CoopsEndpoint, url: URL): Response {
     });
   }
   if (endpoint === 'station') return Response.json(SEATTLE_9447130);
+  if (endpoint === 'topten') {
+    return Response.json({
+      units: url.searchParams.get('units') === 'metric' ? 'meters' : 'feet',
+      topTenWaterLevels: [],
+      self: null,
+    });
+  }
+  if (endpoint === 'htf_annual') {
+    const station = url.searchParams.get('station') ?? '9447130';
+    return Response.json({
+      count: 1,
+      AnnualFloodCount: [
+        {
+          stnId: station,
+          stnName: 'Seattle, WA',
+          lat: '47.60264',
+          lon: '-122.3393',
+          year: 2022,
+          majCount: 0,
+          modCount: 2,
+          minCount: 10,
+          nanCount: 0,
+          percent_completeness: 100.0,
+        },
+      ],
+    });
+  }
+  if (endpoint === 'htf_outlook') {
+    const station = url.searchParams.get('station') ?? '9447130';
+    return Response.json({
+      count: 1,
+      MetYearAnnualOutlook: [
+        {
+          stnId: station,
+          stnName: 'Seattle, WA',
+          lat: '47.60264',
+          lon: '-122.3393',
+          metYear: 2026,
+          highConf: 8,
+          lowConf: 3,
+          projectDate: '2026-06-24',
+          projectMethod: 'Linear with ENSO Sensitivity',
+        },
+      ],
+    });
+  }
+  if (endpoint === 'htf_projections') {
+    const station = url.searchParams.get('station') ?? '9447130';
+    return Response.json({
+      count: 1,
+      stnId: station,
+      stnName: 'Seattle, WA',
+      lat: '47.60264',
+      lon: '-122.3393',
+      DecadalProjection: [
+        {
+          minor: [
+            {
+              decade: 2020,
+              source:
+                'https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf',
+              low: 3,
+              intLow: 3,
+              intermediate: 3,
+              intHigh: 3,
+              high: 3,
+            },
+          ],
+          moderate: [],
+          major: [],
+        },
+      ],
+    });
+  }
 
   const product = url.searchParams.get('product');
+  if (product === 'currents') {
+    return Response.json({
+      metadata: { id: 'cb0102', name: 'Cape Henry LB 2CH', lat: '36.9594', lon: '-76.0128' },
+      data: [{ t: '2026-09-15 00:02', s: '0.45', d: '280', b: '4' }],
+    });
+  }
   if (product === 'currents_predictions') {
     return Response.json({
       current_predictions: {

@@ -1,18 +1,22 @@
 /**
- * @fileoverview CO-OPS mdapi station records as `stations/{id}.json?expand=floodlevels,datums&units=metric`
- * returns them, trimmed to the fields around the flood levels and datums. Values are copied from
- * live responses; each record keeps CO-OPS's nulls and its non-height datums-list entries.
+ * @fileoverview CO-OPS mdapi station records as `stations/{id}.json?expand=floodlevels,datums,disclaimers&units=metric`
+ * returns them, trimmed to the fields around flood levels, datums, epoch, and disclaimers. Values
+ * are copied from live responses; each record keeps CO-OPS's nulls and non-height datums entries.
  * @module tests/support/coops-station-records
  */
 
 type DatumEntry = { name: string; description: string; value: number | null };
+type DisclaimerEntry = { name: string; text: string };
 
 function stationResponse(record: {
   datums: DatumEntry[];
+  disclaimers?: DisclaimerEntry[];
+  epoch?: string | null;
   floodlevels: Record<string, number | null> | null;
   greatlakes: boolean;
   id: string;
   name: string;
+  observedst?: boolean;
 }): object {
   const self = `https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/${record.id}`;
   return {
@@ -22,11 +26,21 @@ function stationResponse(record: {
       {
         tidal: !record.greatlakes,
         greatlakes: record.greatlakes,
+        ...(record.observedst !== undefined ? { observedst: record.observedst } : {}),
         floodlevels: record.floodlevels && {
           ...record.floodlevels,
           self: `${self}/floodlevels.json`,
         },
-        datums: { units: 'meters', datums: record.datums, self: `${self}/datums.json` },
+        datums: {
+          epoch: record.epoch ?? null,
+          units: 'meters',
+          datums: record.datums,
+          self: `${self}/datums.json`,
+        },
+        disclaimers: {
+          disclaimers: record.disclaimers ?? [],
+          self: `${self}/disclaimers.json`,
+        },
         id: record.id,
         name: record.name,
         self: `${self}.json`,
@@ -50,6 +64,7 @@ export const CHARLESTON_8665530 = stationResponse({
   id: '8665530',
   name: 'Charleston',
   greatlakes: false,
+  epoch: '1983-2001',
   floodlevels: {
     nos_minor: 3.17,
     nos_moderate: 3.453,
@@ -109,6 +124,14 @@ export const ST_HELENS_9439201 = stationResponse({
   id: '9439201',
   name: 'St Helens',
   greatlakes: false,
+  epoch: '1983-2001',
+  observedst: true,
+  disclaimers: [
+    {
+      name: 'columbiariver',
+      text: '<a href="https://tidesandcurrents.noaa.gov/crd.html">Columbia River Datum (CRD)</a> is the adopted fixed low water reference plane for this area. CRD is a U.S. Army Corps of Engineers non-tidal datum defined at distinct river miles relative to NAVD88, and is used as chart datum above river mile 23 on the Columbia River. Datums are computed using observations from the low river stages of the year, generally August through October due to the masking of the tidal signal from strong seasonal river runoff during other portions of the year. Depending on river flow, water levels can be significantly higher than Columbia River Datum. As of 2014, the U.S. Army Corps of Engineers provided updated offsets for CRD that have been applied to this station. Station Datum (STND) is no longer set equal to CRD.',
+    },
+  ],
   floodlevels: {
     nos_minor: null,
     nos_moderate: null,
@@ -152,6 +175,8 @@ export const SEATTLE_9447130 = stationResponse({
   id: '9447130',
   name: 'Seattle',
   greatlakes: false,
+  epoch: '1983-2001',
+  observedst: true,
   floodlevels: {
     nos_minor: 6.521,
     nos_moderate: 6.786,

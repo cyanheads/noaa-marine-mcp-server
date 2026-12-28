@@ -1,0 +1,180 @@
+{
+  "count": 1,
+  "units": null,
+  "stations": [
+    {
+      "tidal": true,
+      "greatlakes": false,
+      "shefcode": "EBSW1",
+      "details": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130/details.json"
+      },
+      "sensors": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130/sensors.json"
+      },
+      "floodlevels": {
+        "nos_minor": 6.521,
+        "nos_moderate": 6.786,
+        "nos_major": 7.191,
+        "nws_minor": 6.522,
+        "nws_moderate": 6.796,
+        "nws_major": 6.918,
+        "action": null,
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130/floodlevels.json"
+      },
+      "datums": {
+        "accepted": "Apr 17 2003",
+        "superseded": "",
+        "epoch": "1983-2001",
+        "units": "meters",
+        "OrthometricDatum": "NAVD88",
+        "datums": [
+          {
+            "name": "STND",
+            "description": "Station Datum",
+            "value": 0
+          },
+          {
+            "name": "MHHW",
+            "description": "Mean Higher-High Water",
+            "value": 5.882
+          },
+          {
+            "name": "MHW",
+            "description": "Mean High Water",
+            "value": 5.618
+          },
+          {
+            "name": "DTL",
+            "description": "Mean Diurnal Tide Level",
+            "value": 4.151
+          },
+          {
+            "name": "MTL",
+            "description": "Mean Tide Level",
+            "value": 4.451
+          },
+          {
+            "name": "MSL",
+            "description": "Mean Sea Level",
+            "value": 4.443
+          },
+          {
+            "name": "MLW",
+            "description": "Mean Low Water",
+            "value": 3.284
+          },
+          {
+            "name": "MLLW",
+            "description": "Mean Lower-Low Water",
+            "value": 2.419
+          },
+          {
+            "name": "GT",
+            "description": "Great Diurnal Range",
+            "value": 3.462
+          },
+          {
+            "name": "MN",
+            "description": "Mean Range of Tide",
+            "value": 2.334
+          },
+          {
+            "name": "DHQ",
+            "description": "Mean Diurnal High Water Inequality",
+            "value": 0.264
+          },
+          {
+            "name": "DLQ",
+            "description": "Mean Diurnal Low Water Inequality",
+            "value": 0.864
+          },
+          {
+            "name": "HWI",
+            "description": "Greenwich High Water Interval (in hours)",
+            "value": 0.401
+          },
+          {
+            "name": "LWI",
+            "description": "Greenwich Low Water Interval (in hours)",
+            "value": 6.638
+          },
+          {
+            "name": "NAVD88",
+            "description": "North American Vertical Datum of 1988",
+            "value": 3.134
+          }
+        ],
+        "LAT": 1.1089039,
+        "LATdate": "20260615",
+        "LATtime": "18:36",
+        "HAT": 6.453904,
+        "HATdate": "20140104",
+        "HATtime": "15:24",
+        "min": 0.884,
+        "mindate": "19160104",
+        "mintime": "00:00",
+        "max": 7.029,
+        "maxdate": "20221227",
+        "maxtime": "16:42",
+        "disclaimers": {
+          "disclaimers": [],
+          "self": null
+        },
+        "DatumAnalysisPeriod": ["01/01/1983 - 12/31/2001"],
+        "NGSLink": "",
+        "ctrlStation": "",
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130/datums.json"
+      },
+      "supersededdatums": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130/supersededdatums.json"
+      },
+      "harmonicConstituents": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130/harcon.json"
+      },
+      "benchmarks": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130/benchmarks.json"
+      },
+      "tidePredOffsets": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130/tidepredoffsets.json"
+      },
+      "ofsMapOffsets": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130/ofsmapoffsets.json"
+      },
+      "state": "WA",
+      "timezone": "PST",
+      "timezonecorr": -8,
+      "observedst": true,
+      "stormsurge": true,
+      "nearby": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130/nearby.json"
+      },
+      "forecast": true,
+      "outlook": true,
+      "HTFhistorical": true,
+      "HTFmonthly": true,
+      "nonNavigational": false,
+      "inundationdb": true,
+      "id": "9447130",
+      "name": "Seattle",
+      "lat": 47.60264,
+      "lng": -122.3393,
+      "affiliations": "NWLON",
+      "portscode": null,
+      "products": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130/products.json"
+      },
+      "disclaimers": {
+        "disclaimers": [],
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130/disclaimers.json"
+      },
+      "notices": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130/notices.json"
+      },
+      "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9447130.json",
+      "expand": "details,sensors,floodlevels,datums,harcon,tidepredoffsets,ofsmapoffsets,products,disclaimers,notices",
+      "tideType": "Mixed"
+    }
+  ],
+  "self": null
+}

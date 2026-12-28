@@ -1,0 +1,5 @@
+{
+  "error": {
+    "message": " Wrong Bin Number: The Bin Number cannot be null or empty for the currents survey"
+  }
+}

@@ -1,0 +1,1927 @@
+{
+  "current_predictions": {
+    "units": "feet, knots",
+    "cp": [
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 00:00",
+        "Depth": "16",
+        "Velocity_Major": 0.01
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 00:06",
+        "Depth": "16",
+        "Velocity_Major": 0
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 00:12",
+        "Depth": "16",
+        "Velocity_Major": 0
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 00:18",
+        "Depth": "16",
+        "Velocity_Major": -0.01
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 00:24",
+        "Depth": "16",
+        "Velocity_Major": -0.02
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 00:30",
+        "Depth": "16",
+        "Velocity_Major": -0.02
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 00:36",
+        "Depth": "16",
+        "Velocity_Major": -0.03
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 00:42",
+        "Depth": "16",
+        "Velocity_Major": -0.03
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 00:48",
+        "Depth": "16",
+        "Velocity_Major": -0.04
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 00:54",
+        "Depth": "16",
+        "Velocity_Major": -0.04
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 01:00",
+        "Depth": "16",
+        "Velocity_Major": -0.09
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 01:06",
+        "Depth": "16",
+        "Velocity_Major": -0.09
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 01:12",
+        "Depth": "16",
+        "Velocity_Major": -0.09
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 01:18",
+        "Depth": "16",
+        "Velocity_Major": -0.09
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 01:24",
+        "Depth": "16",
+        "Velocity_Major": -0.09
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 01:30",
+        "Depth": "16",
+        "Velocity_Major": -0.09
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 01:36",
+        "Depth": "16",
+        "Velocity_Major": -0.09
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 01:42",
+        "Depth": "16",
+        "Velocity_Major": -0.09
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 01:48",
+        "Depth": "16",
+        "Velocity_Major": -0.09
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 01:54",
+        "Depth": "16",
+        "Velocity_Major": -0.08
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 02:00",
+        "Depth": "16",
+        "Velocity_Major": -0.08
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 02:06",
+        "Depth": "16",
+        "Velocity_Major": -0.07
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 02:12",
+        "Depth": "16",
+        "Velocity_Major": -0.07
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 02:18",
+        "Depth": "16",
+        "Velocity_Major": -0.06
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 02:24",
+        "Depth": "16",
+        "Velocity_Major": -0.05
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 02:30",
+        "Depth": "16",
+        "Velocity_Major": -0.04
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 02:36",
+        "Depth": "16",
+        "Velocity_Major": -0.03
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 02:42",
+        "Depth": "16",
+        "Velocity_Major": -0.02
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 02:48",
+        "Depth": "16",
+        "Velocity_Major": -0.01
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 02:54",
+        "Depth": "16",
+        "Velocity_Major": 0
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 03:00",
+        "Depth": "16",
+        "Velocity_Major": 0.02
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 03:06",
+        "Depth": "16",
+        "Velocity_Major": 0.03
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 03:12",
+        "Depth": "16",
+        "Velocity_Major": 0.04
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 03:18",
+        "Depth": "16",
+        "Velocity_Major": 0.06
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 03:24",
+        "Depth": "16",
+        "Velocity_Major": 0.07
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 03:30",
+        "Depth": "16",
+        "Velocity_Major": 0.09
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 03:36",
+        "Depth": "16",
+        "Velocity_Major": 0.1
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 03:42",
+        "Depth": "16",
+        "Velocity_Major": 0.12
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 03:48",
+        "Depth": "16",
+        "Velocity_Major": 0.13
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 03:54",
+        "Depth": "16",
+        "Velocity_Major": 0.15
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 04:00",
+        "Depth": "16",
+        "Velocity_Major": 0.16
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 04:06",
+        "Depth": "16",
+        "Velocity_Major": 0.18
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 04:12",
+        "Depth": "16",
+        "Velocity_Major": 0.19
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 04:18",
+        "Depth": "16",
+        "Velocity_Major": 0.21
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 04:24",
+        "Depth": "16",
+        "Velocity_Major": 0.23
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 04:30",
+        "Depth": "16",
+        "Velocity_Major": 0.24
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 04:36",
+        "Depth": "16",
+        "Velocity_Major": 0.26
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 04:42",
+        "Depth": "16",
+        "Velocity_Major": 0.28
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 04:48",
+        "Depth": "16",
+        "Velocity_Major": 0.3
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 04:54",
+        "Depth": "16",
+        "Velocity_Major": 0.32
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 05:00",
+        "Depth": "16",
+        "Velocity_Major": 0.33
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 05:06",
+        "Depth": "16",
+        "Velocity_Major": 0.35
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 05:12",
+        "Depth": "16",
+        "Velocity_Major": 0.37
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 05:18",
+        "Depth": "16",
+        "Velocity_Major": 0.39
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 05:24",
+        "Depth": "16",
+        "Velocity_Major": 0.41
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 05:30",
+        "Depth": "16",
+        "Velocity_Major": 0.43
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 05:36",
+        "Depth": "16",
+        "Velocity_Major": 0.45
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 05:42",
+        "Depth": "16",
+        "Velocity_Major": 0.47
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 05:48",
+        "Depth": "16",
+        "Velocity_Major": 0.49
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 05:54",
+        "Depth": "16",
+        "Velocity_Major": 0.51
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 06:00",
+        "Depth": "16",
+        "Velocity_Major": 0.53
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 06:06",
+        "Depth": "16",
+        "Velocity_Major": 0.55
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 06:12",
+        "Depth": "16",
+        "Velocity_Major": 0.57
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 06:18",
+        "Depth": "16",
+        "Velocity_Major": 0.58
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 06:24",
+        "Depth": "16",
+        "Velocity_Major": 0.59
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 06:30",
+        "Depth": "16",
+        "Velocity_Major": 0.61
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 06:36",
+        "Depth": "16",
+        "Velocity_Major": 0.62
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 06:42",
+        "Depth": "16",
+        "Velocity_Major": 0.63
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 06:48",
+        "Depth": "16",
+        "Velocity_Major": 0.64
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 06:54",
+        "Depth": "16",
+        "Velocity_Major": 0.64
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 07:00",
+        "Depth": "16",
+        "Velocity_Major": 0.64
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 07:06",
+        "Depth": "16",
+        "Velocity_Major": 0.65
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 07:12",
+        "Depth": "16",
+        "Velocity_Major": 0.65
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 07:18",
+        "Depth": "16",
+        "Velocity_Major": 0.65
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 07:24",
+        "Depth": "16",
+        "Velocity_Major": 0.64
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 07:30",
+        "Depth": "16",
+        "Velocity_Major": 0.64
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 07:36",
+        "Depth": "16",
+        "Velocity_Major": 0.63
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 07:42",
+        "Depth": "16",
+        "Velocity_Major": 0.62
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 07:48",
+        "Depth": "16",
+        "Velocity_Major": 0.61
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 07:54",
+        "Depth": "16",
+        "Velocity_Major": 0.6
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 08:00",
+        "Depth": "16",
+        "Velocity_Major": 0.59
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 08:06",
+        "Depth": "16",
+        "Velocity_Major": 0.57
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 08:12",
+        "Depth": "16",
+        "Velocity_Major": 0.56
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 08:18",
+        "Depth": "16",
+        "Velocity_Major": 0.54
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 08:24",
+        "Depth": "16",
+        "Velocity_Major": 0.52
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 08:30",
+        "Depth": "16",
+        "Velocity_Major": 0.5
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 08:36",
+        "Depth": "16",
+        "Velocity_Major": 0.48
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 08:42",
+        "Depth": "16",
+        "Velocity_Major": 0.46
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 08:48",
+        "Depth": "16",
+        "Velocity_Major": 0.44
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 08:54",
+        "Depth": "16",
+        "Velocity_Major": 0.42
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 09:00",
+        "Depth": "16",
+        "Velocity_Major": 0.4
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 09:06",
+        "Depth": "16",
+        "Velocity_Major": 0.38
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 09:12",
+        "Depth": "16",
+        "Velocity_Major": 0.35
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 09:18",
+        "Depth": "16",
+        "Velocity_Major": 0.33
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 09:24",
+        "Depth": "16",
+        "Velocity_Major": 0.31
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 09:30",
+        "Depth": "16",
+        "Velocity_Major": 0.28
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 09:36",
+        "Depth": "16",
+        "Velocity_Major": 0.26
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 09:42",
+        "Depth": "16",
+        "Velocity_Major": 0.23
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 09:48",
+        "Depth": "16",
+        "Velocity_Major": 0.2
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 09:54",
+        "Depth": "16",
+        "Velocity_Major": 0.18
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 10:00",
+        "Depth": "16",
+        "Velocity_Major": 0.15
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 10:06",
+        "Depth": "16",
+        "Velocity_Major": 0.12
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 10:12",
+        "Depth": "16",
+        "Velocity_Major": 0.1
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 10:18",
+        "Depth": "16",
+        "Velocity_Major": 0.07
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 10:24",
+        "Depth": "16",
+        "Velocity_Major": 0.04
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 10:30",
+        "Depth": "16",
+        "Velocity_Major": 0.02
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 10:36",
+        "Depth": "16",
+        "Velocity_Major": -0.01
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 10:42",
+        "Depth": "16",
+        "Velocity_Major": -0.04
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 10:48",
+        "Depth": "16",
+        "Velocity_Major": -0.06
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 10:54",
+        "Depth": "16",
+        "Velocity_Major": -0.08
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 11:00",
+        "Depth": "16",
+        "Velocity_Major": -0.11
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 11:06",
+        "Depth": "16",
+        "Velocity_Major": -0.13
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 11:12",
+        "Depth": "16",
+        "Velocity_Major": -0.15
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 11:18",
+        "Depth": "16",
+        "Velocity_Major": -0.17
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 11:24",
+        "Depth": "16",
+        "Velocity_Major": -0.19
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 11:30",
+        "Depth": "16",
+        "Velocity_Major": -0.2
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 11:36",
+        "Depth": "16",
+        "Velocity_Major": -0.22
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 11:42",
+        "Depth": "16",
+        "Velocity_Major": -0.23
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 11:48",
+        "Depth": "16",
+        "Velocity_Major": -0.25
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 11:54",
+        "Depth": "16",
+        "Velocity_Major": -0.26
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 12:00",
+        "Depth": "16",
+        "Velocity_Major": -0.27
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 12:06",
+        "Depth": "16",
+        "Velocity_Major": -0.28
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 12:12",
+        "Depth": "16",
+        "Velocity_Major": -0.29
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 12:18",
+        "Depth": "16",
+        "Velocity_Major": -0.3
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 12:24",
+        "Depth": "16",
+        "Velocity_Major": -0.3
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 12:30",
+        "Depth": "16",
+        "Velocity_Major": -0.31
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 12:36",
+        "Depth": "16",
+        "Velocity_Major": -0.31
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 12:42",
+        "Depth": "16",
+        "Velocity_Major": -0.32
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 12:48",
+        "Depth": "16",
+        "Velocity_Major": -0.32
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 12:54",
+        "Depth": "16",
+        "Velocity_Major": -0.32
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 13:00",
+        "Depth": "16",
+        "Velocity_Major": -0.32
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 13:06",
+        "Depth": "16",
+        "Velocity_Major": -0.32
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 13:12",
+        "Depth": "16",
+        "Velocity_Major": -0.32
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 13:18",
+        "Depth": "16",
+        "Velocity_Major": -0.32
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 13:24",
+        "Depth": "16",
+        "Velocity_Major": -0.32
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 13:30",
+        "Depth": "16",
+        "Velocity_Major": -0.32
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 13:36",
+        "Depth": "16",
+        "Velocity_Major": -0.32
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 13:42",
+        "Depth": "16",
+        "Velocity_Major": -0.31
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 13:48",
+        "Depth": "16",
+        "Velocity_Major": -0.31
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 13:54",
+        "Depth": "16",
+        "Velocity_Major": -0.3
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 14:00",
+        "Depth": "16",
+        "Velocity_Major": -0.3
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 14:06",
+        "Depth": "16",
+        "Velocity_Major": -0.29
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 14:12",
+        "Depth": "16",
+        "Velocity_Major": -0.28
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 14:18",
+        "Depth": "16",
+        "Velocity_Major": -0.27
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 14:24",
+        "Depth": "16",
+        "Velocity_Major": -0.26
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 14:30",
+        "Depth": "16",
+        "Velocity_Major": -0.25
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 14:36",
+        "Depth": "16",
+        "Velocity_Major": -0.24
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 14:42",
+        "Depth": "16",
+        "Velocity_Major": -0.23
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 14:48",
+        "Depth": "16",
+        "Velocity_Major": -0.21
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 14:54",
+        "Depth": "16",
+        "Velocity_Major": -0.2
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 15:00",
+        "Depth": "16",
+        "Velocity_Major": -0.19
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 15:06",
+        "Depth": "16",
+        "Velocity_Major": -0.17
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 15:12",
+        "Depth": "16",
+        "Velocity_Major": -0.16
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 15:18",
+        "Depth": "16",
+        "Velocity_Major": -0.14
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 15:24",
+        "Depth": "16",
+        "Velocity_Major": -0.13
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 15:30",
+        "Depth": "16",
+        "Velocity_Major": -0.11
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 15:36",
+        "Depth": "16",
+        "Velocity_Major": -0.1
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 15:42",
+        "Depth": "16",
+        "Velocity_Major": -0.08
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 15:48",
+        "Depth": "16",
+        "Velocity_Major": -0.07
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 15:54",
+        "Depth": "16",
+        "Velocity_Major": -0.05
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 16:00",
+        "Depth": "16",
+        "Velocity_Major": -0.04
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 16:06",
+        "Depth": "16",
+        "Velocity_Major": -0.02
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 16:12",
+        "Depth": "16",
+        "Velocity_Major": -0.01
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 16:18",
+        "Depth": "16",
+        "Velocity_Major": 0.01
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 16:24",
+        "Depth": "16",
+        "Velocity_Major": 0.02
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 16:30",
+        "Depth": "16",
+        "Velocity_Major": 0.03
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 16:36",
+        "Depth": "16",
+        "Velocity_Major": 0.05
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 16:42",
+        "Depth": "16",
+        "Velocity_Major": 0.06
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 16:48",
+        "Depth": "16",
+        "Velocity_Major": 0.07
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 16:54",
+        "Depth": "16",
+        "Velocity_Major": 0.08
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 17:00",
+        "Depth": "16",
+        "Velocity_Major": 0.1
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 17:06",
+        "Depth": "16",
+        "Velocity_Major": 0.11
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 17:12",
+        "Depth": "16",
+        "Velocity_Major": 0.12
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 17:18",
+        "Depth": "16",
+        "Velocity_Major": 0.14
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 17:24",
+        "Depth": "16",
+        "Velocity_Major": 0.15
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 17:30",
+        "Depth": "16",
+        "Velocity_Major": 0.16
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 17:36",
+        "Depth": "16",
+        "Velocity_Major": 0.18
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 17:42",
+        "Depth": "16",
+        "Velocity_Major": 0.19
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 17:48",
+        "Depth": "16",
+        "Velocity_Major": 0.21
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 17:54",
+        "Depth": "16",
+        "Velocity_Major": 0.22
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 18:00",
+        "Depth": "16",
+        "Velocity_Major": 0.24
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 18:06",
+        "Depth": "16",
+        "Velocity_Major": 0.25
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 18:12",
+        "Depth": "16",
+        "Velocity_Major": 0.27
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 18:18",
+        "Depth": "16",
+        "Velocity_Major": 0.28
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 18:24",
+        "Depth": "16",
+        "Velocity_Major": 0.3
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 18:30",
+        "Depth": "16",
+        "Velocity_Major": 0.31
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 18:36",
+        "Depth": "16",
+        "Velocity_Major": 0.32
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 18:42",
+        "Depth": "16",
+        "Velocity_Major": 0.34
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 18:48",
+        "Depth": "16",
+        "Velocity_Major": 0.35
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 18:54",
+        "Depth": "16",
+        "Velocity_Major": 0.36
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 19:00",
+        "Depth": "16",
+        "Velocity_Major": 0.37
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 19:06",
+        "Depth": "16",
+        "Velocity_Major": 0.38
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 19:12",
+        "Depth": "16",
+        "Velocity_Major": 0.39
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 19:18",
+        "Depth": "16",
+        "Velocity_Major": 0.39
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 19:24",
+        "Depth": "16",
+        "Velocity_Major": 0.4
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 19:30",
+        "Depth": "16",
+        "Velocity_Major": 0.41
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 19:36",
+        "Depth": "16",
+        "Velocity_Major": 0.41
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 19:42",
+        "Depth": "16",
+        "Velocity_Major": 0.41
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 19:48",
+        "Depth": "16",
+        "Velocity_Major": 0.42
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 19:54",
+        "Depth": "16",
+        "Velocity_Major": 0.42
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 20:00",
+        "Depth": "16",
+        "Velocity_Major": 0.42
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 20:06",
+        "Depth": "16",
+        "Velocity_Major": 0.42
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 20:12",
+        "Depth": "16",
+        "Velocity_Major": 0.42
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 20:18",
+        "Depth": "16",
+        "Velocity_Major": 0.41
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 20:24",
+        "Depth": "16",
+        "Velocity_Major": 0.41
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 20:30",
+        "Depth": "16",
+        "Velocity_Major": 0.41
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 20:36",
+        "Depth": "16",
+        "Velocity_Major": 0.4
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 20:42",
+        "Depth": "16",
+        "Velocity_Major": 0.4
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 20:48",
+        "Depth": "16",
+        "Velocity_Major": 0.39
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 20:54",
+        "Depth": "16",
+        "Velocity_Major": 0.38
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 21:00",
+        "Depth": "16",
+        "Velocity_Major": 0.38
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 21:06",
+        "Depth": "16",
+        "Velocity_Major": 0.37
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 21:12",
+        "Depth": "16",
+        "Velocity_Major": 0.36
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 21:18",
+        "Depth": "16",
+        "Velocity_Major": 0.35
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 21:24",
+        "Depth": "16",
+        "Velocity_Major": 0.34
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 21:30",
+        "Depth": "16",
+        "Velocity_Major": 0.33
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 21:36",
+        "Depth": "16",
+        "Velocity_Major": 0.32
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 21:42",
+        "Depth": "16",
+        "Velocity_Major": 0.31
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 21:48",
+        "Depth": "16",
+        "Velocity_Major": 0.3
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 21:54",
+        "Depth": "16",
+        "Velocity_Major": 0.29
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 22:00",
+        "Depth": "16",
+        "Velocity_Major": 0.27
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 22:06",
+        "Depth": "16",
+        "Velocity_Major": 0.26
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 22:12",
+        "Depth": "16",
+        "Velocity_Major": 0.24
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 22:18",
+        "Depth": "16",
+        "Velocity_Major": 0.23
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 22:24",
+        "Depth": "16",
+        "Velocity_Major": 0.21
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 22:30",
+        "Depth": "16",
+        "Velocity_Major": 0.2
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 22:36",
+        "Depth": "16",
+        "Velocity_Major": 0.18
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 22:42",
+        "Depth": "16",
+        "Velocity_Major": 0.16
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 22:48",
+        "Depth": "16",
+        "Velocity_Major": 0.14
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 22:54",
+        "Depth": "16",
+        "Velocity_Major": 0.13
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 23:00",
+        "Depth": "16",
+        "Velocity_Major": 0.11
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 23:06",
+        "Depth": "16",
+        "Velocity_Major": 0.09
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 23:12",
+        "Depth": "16",
+        "Velocity_Major": 0.07
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 23:18",
+        "Depth": "16",
+        "Velocity_Major": 0.06
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 23:24",
+        "Depth": "16",
+        "Velocity_Major": 0.04
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 23:30",
+        "Depth": "16",
+        "Velocity_Major": 0.02
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 23:36",
+        "Depth": "16",
+        "Velocity_Major": 0.01
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 23:42",
+        "Depth": "16",
+        "Velocity_Major": -0.01
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 23:48",
+        "Depth": "16",
+        "Velocity_Major": -0.02
+      },
+      {
+        "meanFloodDir": 234,
+        "Bin": "15",
+        "meanEbbDir": 341,
+        "Time": "2027-11-07 23:54",
+        "Depth": "16",
+        "Velocity_Major": -0.04
+      }
+    ]
+  }
+}

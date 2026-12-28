@@ -10,8 +10,35 @@ import { clampLimit, limitSchema, offsetSchema } from '@/mcp-server/tools/limit-
 import { getCoopsService, isCoopsThrottled } from '@/services/coops/coops-service.js';
 import { currentPredictionClass, tidePredictionClass } from '@/services/coops/prediction-class.js';
 import { STATE_CODES } from '@/services/coops/station-state.js';
+import type { CoopsStation } from '@/services/coops/types.js';
 import { haversineKm } from '@/services/geo.js';
 import { getNdbcService } from '@/services/ndbc/ndbc-service.js';
+
+const COMBINING_MARKS = /\p{M}+/gu;
+const APOSTROPHES = /['\u2018\u2019]/g;
+const NON_ALNUM_RUN = /[^\p{L}\p{N}]+/gu;
+const TWO_LETTER_STATE = /^[a-z]{2}$/;
+
+/**
+ * Folds diacritics, apostrophes, and punctuation in linear time into lowercase space-separated
+ * words for flexible station matching.
+ */
+export function foldSearchText(text: string): string {
+  return text
+    .replace(COMBINING_MARKS, '')
+    .normalize('NFD')
+    .replace(COMBINING_MARKS, '')
+    .toLowerCase()
+    .replace(APOSTROPHES, '')
+    .replace(NON_ALNUM_RUN, ' ')
+    .trim();
+}
+
+/** Splits folded search text into unique words (empty array when text folds to empty). */
+function foldSearchWords(text: string): string[] {
+  const folded = foldSearchText(text);
+  return folded ? [...new Set(folded.split(' '))] : [];
+}
 
 /** Filter values only a CO-OPS row can carry. */
 const COOPS_FILTER_VALUES: readonly string[] = ['tide', 'current', 'water_level'];
@@ -29,7 +56,7 @@ const CurrentBinSchema = z
     bin: z
       .number()
       .describe(
-        'CO-OPS bin number — pass it as the bin input of noaa_marine_get_currents. CO-OPS chooses the default bin when omitted.',
+        'CO-OPS prediction bin number — pass it as the bin input of noaa_marine_get_currents with series="predicted". CO-OPS chooses the default bin when omitted. Observed current meters (series="observed") can use different bin numbers and defaults than predictions.',
       ),
     depth: z
       .number()
@@ -76,7 +103,7 @@ const AppliedSearchSchema = z.object({
     .string()
     .optional()
     .describe(
-      'The name/ID substring as the server used it — trimmed and lowercased. Omitted when no query was supplied or it was blank.',
+      'The query as the server used it — trimmed and lowercased. Omitted when no query was supplied or it was blank.',
     ),
   radius_km: z
     .number()
@@ -176,7 +203,7 @@ function describeEmptySearch(applied: AppliedSearch, queryMatchCount: number): s
       applied_clauses.push(
         `query "${applied.query}" matched no station name or ID in ${applied.catalogs_read.join(' or ')}`,
       );
-      widen.push('shorten the query or check its spelling');
+      widen.push("use fewer words, check the spelling, or try NOAA's abbreviation");
     }
   }
 
@@ -196,7 +223,7 @@ function describeEmptySearch(applied: AppliedSearch, queryMatchCount: number): s
 
 export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
   title: 'Find Marine Stations',
-  description: `Find CO-OPS tide, water-level and current stations and NDBC buoys near a location, by name, or by station ID, returning a unified list with source, data capabilities, coordinates, and — for NDBC — the physical platform class. This is the required first step for resolving a coordinate pair, a station name, or a bare station number to the station IDs the data tools take (query matches station names and IDs, not places, so a town or marina no station is named after needs geocoding to coordinates first): CO-OPS tide IDs may include letters (e.g. TWC1165), water-level IDs are numeric (e.g. 9447130 for Seattle), CO-OPS current IDs are alphanumeric (e.g. ACT4176), and NDBC station IDs are mostly 5-character alphanumeric codes (e.g. 46041), with some 7-digit numbers. Two axes are reported separately — capabilities and type name the data products a station serves (tide, current, water_level, met, current_profile, water_quality), while platform is the NDBC physical classification (buoy, fixed, oilrig, dart, tao, usv, other) that CO-OPS stations do not carry. Supply latitude and longitude together for a proximity search, or query for a name-or-ID substring matched against both sources, or state for CO-OPS coverage in one state; the filters combine, and results lead with an exact ID match unless a proximity search is ordering them by distance. A search that matches nothing is a success with total_found: 0 carrying an echo of the filters that were applied, and a search whose catalogs did not all answer says which source is missing. CO-OPS prediction stations carry a third axis as well, prediction_class, which says what a station can actually answer: a tide station is either reference, serving hilo, hourly and 6-minute predictions, or subordinate, serving hilo only, while a current station carries its class per depth bin in bins[] — harmonic and subordinate bins serve flood/ebb/slack events, and harmonic bins can serve a continuous 6-minute curve. A subordinate bin may return events on a 6min request. A weak_and_variable bin may instead answer noaa_marine_get_currents with a coverage statement and no events, or report that CO-OPS publishes no predictions for it at all, so prefer a harmonic bin when one is in range.`,
+  description: `Find CO-OPS tide, water-level, current-prediction, and active observed current-meter stations and NDBC buoys near a location, by name, or by station ID, returning a unified list with source, data capabilities, coordinates, and — for NDBC — the physical platform class. This is the required first step for resolving a coordinate pair, a station name, or a bare station number to the station IDs the data tools take (query matches station names, IDs, and 2-letter CO-OPS state codes, not arbitrary places, so a town or marina no station is named after needs geocoding to coordinates first): CO-OPS tide IDs may include letters (e.g. TWC1165), water-level IDs are numeric (e.g. 9447130 for Seattle), CO-OPS current IDs are alphanumeric (e.g. ACT4176, cb0102), and NDBC station IDs are mostly 5-character alphanumeric codes (e.g. 46041), with some 7-digit numbers. Two axes are reported separately — capabilities and type name the data products a station serves (tide, current, water_level, met, current_profile, water_quality), while platform is the NDBC physical classification (buoy, fixed, oilrig, dart, tao, usv, other) that CO-OPS stations do not carry. Active CO-OPS observed current meters carry observed_currents: true for noaa_marine_get_currents with series="observed"; meter-only stations carry empty capabilities, omit type and bins, and stay discoverable when types is omitted. Supply latitude and longitude together for a proximity search, or query for a name/ID/state search matched against both sources, or state for CO-OPS coverage in one state; the filters combine, and without coordinates results order by exact ID match, literal query match, word match, then name. A search that matches nothing is a success with total_found: 0 carrying an echo of the filters that were applied, and a search whose catalogs did not all answer says which source or catalog is missing. CO-OPS prediction stations carry a third axis as well, prediction_class, which says what a station can actually answer: a tide station is either reference, serving hilo, hourly and 6-minute predictions, or subordinate, serving hilo only, while a current station carries its class per depth bin in bins[] — harmonic and subordinate bins serve flood/ebb/slack events, and harmonic bins can serve a continuous 6-minute curve. A subordinate bin may return events on a 6min request. A weak_and_variable bin may instead answer noaa_marine_get_currents with a coverage statement and no events, or report that CO-OPS publishes no predictions for it at all, so prefer a harmonic bin when one is in range.`,
   annotations: { readOnlyHint: true, openWorldHint: true },
 
   input: z.object({
@@ -228,7 +255,7 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
       .string()
       .optional()
       .describe(
-        'Station name or station ID substring to match, case-insensitive, on both sources. E.g. "seattle", "puget sound", "9447130", "46041". A station whose ID matches exactly is returned ahead of name matches, unless latitude/longitude were supplied — a proximity search orders by distance instead. Blank or whitespace-only values are treated as omitted.',
+        'Station name, station ID, or place-and-state query matched case-insensitively on both sources. Matches literal name/ID substrings or word prefixes after folding punctuation, straight/curly apostrophes, and diacritics (e.g. "Seattle, WA", "st petersburg", "Port O’Connor", "Mayagüez", "9447130", "46041"). A 2-letter word also matches a CO-OPS station\'s resolved 2-letter state code exactly (derived codes included). Abbreviations are not expanded ("Pt. Reyes" still misses "Point Reyes"). Without latitude/longitude, exact ID matches rank first, then literal matches, then word-only matches; proximity searches order by distance. Blank or whitespace-only values are treated as omitted.',
       ),
     state: z
       .enum(STATE_CODES)
@@ -255,12 +282,12 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
             'buoy',
           ])
           .describe(
-            "Filter value. Six are data capabilities, matched against a station's capabilities list: tide (CO-OPS tide predictions → noaa_marine_get_tide_predictions), current (CO-OPS tidal-current predictions → noaa_marine_get_currents), water_level (CO-OPS observed water levels → noaa_marine_get_water_level, and their verified monthly means → noaa_marine_get_monthly_means), met (NDBC meteorological → noaa_marine_get_conditions), current_profile (NDBC observed ocean-current depth profile → noaa_marine_get_current_profile; note this is a different data product and source than CO-OPS `current`), water_quality (NDBC sub-surface water-column sensors → noaa_marine_get_ocean_observations). NDBC capability flags identify candidate stations, and the corresponding feed can be unavailable. The seventh, buoy, is a physical-platform filter (NDBC platform class equals buoy), not a data capability — use it to select buoy-class platforms regardless of what data they serve.",
+            'Filter value. Six are data capabilities, matched against a station\'s capabilities list: tide (CO-OPS tide predictions → noaa_marine_get_tide_predictions), current (CO-OPS tidal-current predictions → noaa_marine_get_currents), water_level (CO-OPS observed water levels → noaa_marine_get_water_level, and their verified monthly means → noaa_marine_get_monthly_means), met (NDBC meteorological → noaa_marine_get_conditions; mostly shore or fixed stations without wave sensors), current_profile (NDBC observed ocean-current depth profile → noaa_marine_get_current_profile; note this is a different data product and source than CO-OPS `current`), water_quality (NDBC sub-surface water-column sensors → noaa_marine_get_ocean_observations). NDBC capability flags identify candidate stations, and the corresponding feed can be unavailable. The seventh, buoy, is a physical-platform filter (NDBC platform class equals buoy), not a data capability — use types=["buoy"] when looking for wave height and period and choose a row whose capabilities include met (types=["buoy"] includes non-met buoys, and some buoys report no waves).',
           ),
       )
       .optional()
       .describe(
-        'Filter by data capability or NDBC platform class. Every returned station matches at least one requested value — a capability value against its capabilities list, or buoy against its platform class. Omit to return all stations.',
+        'Filter by data capability or NDBC platform class. Values OR together: every returned station matches at least one requested value — a capability value against its capabilities list, or buoy against its platform class. For wave height and period, pass types=["buoy"] alone (not ["buoy", "met"], which re-includes shore met stations without wave sensors) and pick a row whose capabilities include met; some buoys still report no waves. Omit to return all stations.',
       ),
     limit: limitSchema('noaa_marine_find_stations', 'Stations to return on this page.'),
     offset: offsetSchema(
@@ -331,13 +358,19 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
               .array(CurrentBinSchema)
               .optional()
               .describe(
-                'Depth bins this current station publishes predictions for, in the order CO-OPS publishes them. Each bin has its own depth and prediction class, and its bin number is what noaa_marine_get_currents takes as bin. Omitted for a station with no current-prediction rows.',
+                'Depth bins this current station publishes predictions for, in the order CO-OPS publishes them. Each bin has its own depth and prediction class, and its bin number is what noaa_marine_get_currents takes as bin for series="predicted" (observed current meters can use different bins and defaults). Omitted for stations with no current-prediction rows, including meter-only stations.',
+              ),
+            observed_currents: z
+              .boolean()
+              .optional()
+              .describe(
+                'True when CO-OPS lists this station as an active observed current meter (PORTS). Call noaa_marine_get_currents with series="observed" to read measured current speed and direction. Historical Survey meters absent from the active list may still serve observed currents when called with an explicit bin. Omitted otherwise.',
               ),
           })
           .describe('A single station matching the search criteria.'),
       )
       .describe(
-        'The page of matching stations starting at offset, sorted by distance (if lat/lon provided) or by exact ID match then name, with ties ordered by source and then station ID so every call orders the matches the same way. Empty when nothing matched or offset is past the last match.',
+        'The page of matching stations starting at offset, sorted by distance (if lat/lon provided) or by exact ID match, literal query match, word match, then name, with ties ordered by source and then station ID so every call orders the matches the same way. Empty when nothing matched or offset is past the last match.',
       ),
     total_found: z
       .number()
@@ -424,6 +457,7 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
       latitude: number;
       longitude: number;
       name: string;
+      observed_currents?: boolean;
       platform?: string;
       prediction_class?: string;
       reference_id?: string;
@@ -450,6 +484,7 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
     // Blank/whitespace-only queries carry no search intent — treat them as omitted
     // rather than substring-matching station names that contain runs of spaces.
     const query = input.query?.trim().toLowerCase() || undefined;
+    const foldedQueryWords = query ? foldSearchWords(query) : [];
 
     // An empty types array means the same thing as no types array.
     const typeFilter = input.types?.length ? input.types : undefined;
@@ -464,12 +499,33 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
       !typeFilter || typeFilter.some((t) => tokens.includes(t));
 
     /**
-     * True when the station's name or ID carries the query substring. CO-OPS IDs are what tide
-     * tables and charts print, so an ID query must reach them the way it already reaches NDBC
-     * IDs — both sources run the same predicate so the two can't drift apart.
+     * Two-rule query predicate shared across both sources:
+     * 1. Trimmed, lowercased query is a literal substring of raw lowercased name or ID.
+     * 2. Folded query has ≥1 word and every word starts a folded name word, starts the
+     *    lowercased ID, or equals the row's lowercased 2-letter resolved state code (exact
+     *    2-letter equality, never prefix).
+     * Punctuation-only queries fold to `[]` and skip rule 2.
      */
-    const matchesQuery = (name: string, id: string): boolean =>
-      !query || name.toLowerCase().includes(query) || id.toLowerCase().includes(query);
+    const matchQuery = (
+      name: string,
+      id: string,
+      resolvedState?: string,
+    ): 'literal' | 'none' | 'word' => {
+      if (!query) return 'literal';
+      const lowerId = id.toLowerCase();
+      if (name.toLowerCase().includes(query) || lowerId.includes(query)) return 'literal';
+      if (foldedQueryWords.length === 0) return 'none';
+      const nameWords = foldSearchWords(name);
+      const lowerState = resolvedState?.toLowerCase();
+      const stateCode = lowerState && TWO_LETTER_STATE.test(lowerState) ? lowerState : undefined;
+      const allMatched = foldedQueryWords.every(
+        (word) =>
+          nameWords.some((nw) => nw.startsWith(word)) ||
+          lowerId.startsWith(word) ||
+          (stateCode !== undefined && word === stateCode),
+      );
+      return allMatched ? 'word' : 'none';
+    };
 
     /**
      * The data capability a row leads with — always drawn from `capabilities`, never the
@@ -486,14 +542,18 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
     const queryMatches = new Set<string>();
     /** `source:id` of every row whose station ID equals the query exactly — these lead the list. */
     const exactIdMatches = new Set<string>();
+    /** `source:id` of rows matched by literal substring (rule 1) — ranked ahead of word-only matches. */
+    const literalMatches = new Set<string>();
 
     // Fetch CO-OPS and NDBC lists in parallel.
+    // `type=currents` settles independently of the core CO-OPS catalogs so an observed-meter
+    // catalog failure discloses partial coverage without dropping tide/water-level/prediction discovery.
     // `state` is a CO-OPS-only filter — NDBC buoys carry no state, so a state-scoped
     // search must exclude them (otherwise state-less global buoys flood the results).
     const includeCoops = input.source === 'all' || input.source === 'coops';
     const includeNdbc = (input.source === 'all' || input.source === 'ndbc') && !input.state;
 
-    const [coopsResults, ndbcResult] = await Promise.allSettled([
+    const [coopsCoreResult, coopsCurrentsResult, ndbcResult] = await Promise.allSettled([
       includeCoops
         ? Promise.all([
             coopsSvc.getStations('tidepredictions', ctx),
@@ -501,6 +561,7 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
             coopsSvc.getStations('waterlevels', ctx),
           ])
         : Promise.resolve(null),
+      includeCoops ? coopsSvc.getStations('currents', ctx) : Promise.resolve(null),
       includeNdbc ? ndbcSvc.getActiveStations(ctx) : Promise.resolve(null),
     ]);
 
@@ -508,9 +569,18 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
     // letting the surviving source's rows read as the whole catalog.
     const attempted: string[] = [];
     const failed: string[] = [];
+    const coopsCoreValue = coopsCoreResult.status === 'fulfilled' ? coopsCoreResult.value : null;
+    const observedCurrentStations =
+      coopsCurrentsResult.status === 'fulfilled' && coopsCurrentsResult.value !== null
+        ? coopsCurrentsResult.value
+        : undefined;
+    const coopsCoreOk = coopsCoreValue !== null;
+    const coopsCurrentsOk = observedCurrentStations !== undefined;
+    const coopsCoreFailed = includeCoops && coopsCoreResult.status === 'rejected';
+    const coopsCurrentsFailed = includeCoops && coopsCurrentsResult.status === 'rejected';
     if (includeCoops) {
       attempted.push('coops');
-      if (coopsResults.status === 'rejected') failed.push('coops');
+      if (coopsCoreFailed && coopsCurrentsFailed) failed.push('coops');
     }
     if (includeNdbc) {
       attempted.push('ndbc');
@@ -524,7 +594,8 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
       // A throttled CO-OPS leg clears on its own after a couple of minutes, and retrying
       // "in a few moments" only re-sends into the block — so the hint names the wait instead.
       const coopsThrottled =
-        coopsResults.status === 'rejected' && isCoopsThrottled(coopsResults.reason);
+        (coopsCoreResult.status === 'rejected' && isCoopsThrottled(coopsCoreResult.reason)) ||
+        (coopsCurrentsResult.status === 'rejected' && isCoopsThrottled(coopsCurrentsResult.reason));
       throw ctx.fail(
         'sources_unavailable',
         `The ${failed.join(' and ')} station ${failed.length > 1 ? 'catalogs' : 'catalog'} could not be read, so no station list was searched.`,
@@ -542,27 +613,56 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
     }
 
     // Process CO-OPS stations
-    if (coopsResults.status === 'fulfilled' && coopsResults.value) {
-      const [tideStations, currentStations, waterLevelStations] = coopsResults.value;
+    if (coopsCoreValue !== null || observedCurrentStations !== undefined) {
+      const emptyStations: readonly CoopsStation[] = [];
+      const [tideStations, currentStations, waterLevelStations] = coopsCoreValue ?? [
+        emptyStations,
+        emptyStations,
+        emptyStations,
+      ];
       const states = coopsSvc.stationStates({
         tide: tideStations,
         current: currentStations,
         waterLevel: waterLevelStations,
+        ...(observedCurrentStations !== undefined ? { currents: observedCurrentStations } : {}),
       });
 
       // Build unique station map — a station can appear in multiple lists, and each list
       // it appears in IS one of its capabilities, so membership needs no separate index.
-      const allCoops = new Map<string, (typeof tideStations)[0] & { capabilities: string[] }>();
-      const addCapability = (stations: typeof tideStations, capability: string) => {
+      const allCoops = new Map<
+        string,
+        CoopsStation & { capabilities: string[]; observedCurrents?: boolean }
+      >();
+      const canonicalKeyByUpper = new Map<string, string>();
+      const addCapability = (stations: readonly CoopsStation[], capability: string) => {
         for (const s of stations) {
-          const entry = allCoops.get(s.id) ?? { ...s, capabilities: [] };
+          const upper = s.id.toUpperCase();
+          const key = canonicalKeyByUpper.get(upper) ?? s.id;
+          const entry = allCoops.get(key) ?? { ...s, capabilities: [] };
           if (!entry.capabilities.includes(capability)) entry.capabilities.push(capability);
-          allCoops.set(s.id, entry);
+          allCoops.set(key, entry);
+          canonicalKeyByUpper.set(upper, key);
         }
       };
       addCapability(tideStations, 'tide');
       addCapability(currentStations, 'current');
       addCapability(waterLevelStations, 'water_level');
+
+      // Merge active observed current meters without overwriting currentpredictions names on
+      // overlap and without inventing a 'current' prediction capability for meter-only stations.
+      if (observedCurrentStations) {
+        for (const s of observedCurrentStations) {
+          const upper = s.id.toUpperCase();
+          const existingKey = canonicalKeyByUpper.get(upper);
+          const existing = existingKey !== undefined ? allCoops.get(existingKey) : undefined;
+          if (existing) {
+            existing.observedCurrents = true;
+          } else {
+            allCoops.set(s.id, { ...s, capabilities: [], observedCurrents: true });
+            canonicalKeyByUpper.set(upper, s.id);
+          }
+        }
+      }
 
       // The prediction class sits on a different axis in each catalog, so each is read from
       // its own rows rather than from whichever row landed in the merged map first.
@@ -584,10 +684,13 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
       }
 
       for (const s of allCoops.values()) {
-        if (!matchesQuery(s.name, s.id)) continue;
+        // Resolve state before query matching so rule 2 sees derived states and queryMatches
+        // counts word+state matches excluded by other filters (#59, #73).
+        const resolved = states.get(s.id);
+        const queryMatch = matchQuery(s.name, s.id, resolved?.state);
+        if (queryMatch === 'none') continue;
         if (query) queryMatches.add(`coops:${s.id}`);
         if (!matchesTypeFilter(s.capabilities)) continue;
-        const resolved = states.get(s.id);
         if (input.state && resolved?.state !== input.state) continue;
 
         const entry: StationResult = {
@@ -612,6 +715,7 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
         if (tideRow?.reference_id) entry.reference_id = tideRow.reference_id;
         const bins = binsById.get(s.id);
         if (bins && bins.length > 0) entry.bins = bins;
+        if (s.observedCurrents) entry.observed_currents = true;
 
         if (center) {
           const dist = haversineKm(center.lat, center.lon, s.lat, s.lng);
@@ -620,6 +724,7 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
         }
 
         if (query && s.id.toLowerCase() === query) exactIdMatches.add(`coops:${s.id}`);
+        if (query && queryMatch === 'literal') literalMatches.add(`coops:${s.id}`);
         results.push(entry);
       }
     }
@@ -627,7 +732,8 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
     // Process NDBC stations
     if (ndbcResult.status === 'fulfilled' && ndbcResult.value) {
       for (const s of ndbcResult.value) {
-        if (!matchesQuery(s.name, s.id)) continue;
+        const queryMatch = matchQuery(s.name, s.id);
+        if (queryMatch === 'none') continue;
         if (query) queryMatches.add(`ndbc:${s.id}`);
         // Data capabilities come only from the NDBC catalog flags — never the platform class.
         // `current_profile` is NDBC observed ocean currents (the .adcp profile
@@ -667,11 +773,13 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
         }
 
         if (query && s.id.toLowerCase() === query) exactIdMatches.add(`ndbc:${s.id}`);
+        if (query && queryMatch === 'literal') literalMatches.add(`ndbc:${s.id}`);
         results.push(entry);
       }
     }
 
-    // Sort: by distance if lat/lon provided, otherwise exact ID matches first, then by name.
+    // Sort: by distance if lat/lon provided, otherwise exact ID matches first, then literal
+    // query matches ahead of word-only matches, then by name.
     // NDBC mirrors CO-OPS gauges under names that start with the CO-OPS number, so a plain
     // name sort puts the mirror ahead of the station that actually carries the queried ID.
     // Source then station ID — unique together — make the order total, so it never depends on
@@ -679,6 +787,8 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
     // Distance is compared unrounded: nearby stations often share a 0.1 km `distance_km`.
     const idRank = (r: StationResult) =>
       exactIdMatches.has(`${r.source}:${r.station_id}`) ? 0 : 1;
+    const literalRank = (r: StationResult) =>
+      !query || literalMatches.has(`${r.source}:${r.station_id}`) ? 0 : 1;
     const codeUnitOrder = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
     const byIdentity = (a: StationResult, b: StationResult) =>
       codeUnitOrder(a.source, b.source) || codeUnitOrder(a.station_id, b.station_id);
@@ -687,7 +797,11 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
       results.sort((a, b) => km(a) - km(b) || byIdentity(a, b));
     } else {
       results.sort(
-        (a, b) => idRank(a) - idRank(b) || a.name.localeCompare(b.name) || byIdentity(a, b),
+        (a, b) =>
+          idRank(a) - idRank(b) ||
+          literalRank(a) - literalRank(b) ||
+          a.name.localeCompare(b.name) ||
+          byIdentity(a, b),
       );
     }
 
@@ -723,6 +837,22 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
       ctx.enrich({ sources: report });
       notices.push(
         `The ${failed.join(' and ')} ${failed.length > 1 ? 'catalogs' : 'catalog'} could not be read, so these results cover ${answered.join(' and ')} only — a station carried only by ${failed.join(' or ')} is missing from them.`,
+      );
+    }
+
+    if (coopsCoreOk && coopsCurrentsFailed) {
+      const throttled = isCoopsThrottled(coopsCurrentsResult.reason);
+      notices.push(
+        throttled
+          ? 'The CO-OPS observed current-meter catalog could not be read because CO-OPS is temporarily refusing requests from this server after a burst of calls; meter-only stations and observed_currents flags are omitted from these results.'
+          : 'The CO-OPS observed current-meter catalog could not be read, so meter-only stations and observed_currents flags are omitted from these results.',
+      );
+    } else if (coopsCoreFailed && coopsCurrentsOk) {
+      const throttled = isCoopsThrottled(coopsCoreResult.reason);
+      notices.push(
+        throttled
+          ? 'The CO-OPS tide, current-prediction, and water-level catalogs could not be read because CO-OPS is temporarily refusing requests from this server after a burst of calls; CO-OPS results cover active observed current meters only, without derived states.'
+          : 'The CO-OPS tide, current-prediction, and water-level catalogs could not be read, so CO-OPS results cover active observed current meters only, without derived states.',
       );
     }
 
@@ -794,6 +924,9 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
         `**Coordinates:** ${s.latitude}, ${s.longitude}`,
         `**Capabilities:** ${s.capabilities.length > 0 ? s.capabilities.join(', ') : 'none reported'}`,
       );
+      if (s.observed_currents) {
+        lines.push('**Observed currents:** yes (active CO-OPS current meter)');
+      }
       if (s.bins && s.bins.length > 0) {
         const bins = s.bins.map((b) => {
           const depth = b.depth !== null ? `${b.depth} ft` : 'depth not published';

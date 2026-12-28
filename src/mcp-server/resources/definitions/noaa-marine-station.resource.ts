@@ -11,7 +11,7 @@ import { getNdbcService } from '@/services/ndbc/ndbc-service.js';
 
 export const noaaMarineStationResource = resource('noaa-marine://station/{station_id}', {
   name: 'noaa_marine_station',
-  description: `Metadata for a CO-OPS or NDBC station by ID: name, coordinates, source, data capabilities, the CO-OPS prediction class, and — for NDBC — the physical platform class. The type field is the primary data capability, meaning the same thing here as in noaa_marine_find_stations, and is omitted when the station reports no data capability; platform is the NDBC platform class (buoy, fixed, oilrig, dart, tao, usv, other), a separate axis that CO-OPS stations do not carry. prediction_class is a third axis, again identical to the field of that name on noaa_marine_find_stations: a tide station is reference (serving hilo, hourly and 6-minute predictions) or subordinate (hilo only). A subordinate row can carry a catalog reference_id. If it matches the station itself, no separate reference is listed. A current station carries its class per depth bin in bins[], whose bin numbers are what noaa_marine_get_currents takes as bin. state is a CO-OPS station's US state or territory code, resolved as on noaa_marine_find_stations: its own catalog code, or — when its catalog rows carry none, as with every current station — the state of the nearest state-bearing tide or water-level station within 25 km, marked state_derived: true and possibly wrong on waters shared across a state or national border; failing both, the station's own non-code catalog value (e.g. FM) as published, and otherwise omitted. CO-OPS station IDs are numeric or alphanumeric for tide stations, numeric for water-level stations and alphanumeric for current stations, while NDBC station IDs are mostly 5-character alphanumeric codes, with some 7-digit numbers — use noaa_marine_find_stations to discover them. A station ID that neither catalog carries is a station_not_found error, distinct from source_unavailable, which says a catalog could not be read and so was never searched.`,
+  description: `Metadata for a CO-OPS or NDBC station by ID: name, coordinates, source, data capabilities, the CO-OPS prediction class, active CO-OPS observed current-meter flag (observed_currents), and — for NDBC — the physical platform class. The type field is the primary data capability, meaning the same thing here as in noaa_marine_find_stations, and is omitted when the station reports no data capability (including meter-only CO-OPS current stations, which carry observed_currents: true and empty capabilities); platform is the NDBC platform class (buoy, fixed, oilrig, dart, tao, usv, other), a separate axis that CO-OPS stations do not carry. prediction_class is a third axis, again identical to the field of that name on noaa_marine_find_stations: a tide station is reference (serving hilo, hourly and 6-minute predictions) or subordinate (hilo only). A subordinate row can carry a catalog reference_id. If it matches the station itself, no separate reference is listed. A current station carries its class per depth bin in bins[], whose bin numbers are what noaa_marine_get_currents takes as bin for series="predicted" (observed current meters can use different bins and defaults). state is a CO-OPS station's US state or territory code, resolved as on noaa_marine_find_stations: its own catalog code, or — when its catalog rows carry none, as with every current station — the state of the nearest state-bearing tide or water-level station within 25 km, marked state_derived: true and possibly wrong on waters shared across a state or national border; failing both, the station's own non-code catalog value (e.g. FM) as published, and otherwise omitted. CO-OPS station IDs are numeric or alphanumeric for tide stations, numeric for water-level stations and alphanumeric for current stations, while NDBC station IDs are mostly 5-character alphanumeric codes, with some 7-digit numbers — use noaa_marine_find_stations to discover them. A station ID that neither catalog carries is a station_not_found error, distinct from source_unavailable, which says a catalog could not be read and so was never searched.`,
   mimeType: 'application/json',
   cacheHint: { ttlMs: 21_600_000, cacheScope: 'public' },
   params: z.object({
@@ -45,29 +45,35 @@ export const noaaMarineStationResource = resource('noaa-marine://station/{statio
     const ndbcSvc = getNdbcService();
     const id = params.station_id.toUpperCase();
 
-    // Search CO-OPS lists and NDBC in parallel
-    const [coopsResult, ndbcResult] = await Promise.allSettled([
+    // Search CO-OPS lists (with `currents` settled independently) and NDBC in parallel
+    const [coopsCoreResult, coopsCurrentsResult, ndbcResult] = await Promise.allSettled([
       Promise.all([
         coopsSvc.getStations('tidepredictions', ctx),
         coopsSvc.getStations('currentpredictions', ctx),
         coopsSvc.getStations('waterlevels', ctx),
       ]),
+      coopsSvc.getStations('currents', ctx),
       ndbcSvc.getActiveStations(ctx),
     ]);
 
-    // Check CO-OPS
-    if (coopsResult.status === 'fulfilled') {
-      const [tide, current, waterLevel] = coopsResult.value;
+    // Check CO-OPS — require the core catalogs because capabilities, bins, prediction class,
+    // and derived states all depend on them; resolving from `type=currents` alone would return
+    // truncated metadata with no notice channel.
+    if (coopsCoreResult.status === 'fulfilled') {
+      const [tide, current, waterLevel] = coopsCoreResult.value;
+      const currents =
+        coopsCurrentsResult.status === 'fulfilled' ? coopsCurrentsResult.value : undefined;
       // Each list is read on its own, because a field's meaning depends on which catalog
       // published it: the prediction class of a tide row is not the class of a current bin.
       // `currentpredictions` carries one row per depth bin, so that one is a filter.
       const tideRow = tide.find((s) => s.id.toUpperCase() === id);
       const currentRows = current.filter((s) => s.id.toUpperCase() === id);
       const waterLevelRow = waterLevel.find((s) => s.id.toUpperCase() === id);
-      const match = tideRow ?? currentRows[0] ?? waterLevelRow;
+      const observedCurrentRow = currents?.find((s) => s.id.toUpperCase() === id);
+      // Preserve currentpredictions name on overlap; fall back to observedCurrentRow for meter-only stations.
+      const match = tideRow ?? currentRows[0] ?? waterLevelRow ?? observedCurrentRow;
 
       if (match) {
-        // A CO-OPS match came from one of the three lists, so at least one capability is present.
         const caps: string[] = [];
         if (tideRow) caps.push('tide');
         if (currentRows.length > 0) caps.push('current');
@@ -81,13 +87,20 @@ export const noaaMarineStationResource = resource('noaa-marine://station/{statio
           longitude: match.lng,
           capabilities: caps,
         };
-        // `type` is the primary data capability — the same axis find_stations reports. The CO-OPS
-        // catalog prediction class is a third axis and reports under its own name, identically on
-        // both surfaces (#14): on the row for a tide station, and per bin for a current station,
-        // whose bins can mix classes. CO-OPS has no platform class.
+        // `type` is the primary data capability — the same axis find_stations reports. Meter-only
+        // stations carry empty capabilities and omit `type`. The CO-OPS catalog prediction class
+        // is a third axis and reports under its own name, identically on both surfaces (#14).
         if (caps[0]) result.type = caps[0];
+        if (observedCurrentRow) result.observed_currents = true;
         // The same resolved state noaa_marine_find_stations reports and filters on.
-        const resolved = coopsSvc.stationStates({ tide, current, waterLevel }).get(match.id);
+        const resolved = coopsSvc
+          .stationStates({
+            tide,
+            current,
+            waterLevel,
+            ...(currents !== undefined ? { currents } : {}),
+          })
+          .get(match.id);
         if (resolved) {
           result.state = resolved.state;
           if (resolved.derived) result.state_derived = true;
@@ -142,9 +155,18 @@ export const noaaMarineStationResource = resource('noaa-marine://station/{statio
     // No catalog that answered carries the ID. Whether that means "this station does not exist"
     // depends on whether every catalog was actually read — a rejected leg was never searched, so
     // reporting NotFound for it would assert something the handler never checked.
+    const coopsCoreFailed = coopsCoreResult.status === 'rejected';
+    const coopsCurrentsFailed = coopsCurrentsResult.status === 'rejected';
     const unread: string[] = [];
     const answered: string[] = [];
-    (coopsResult.status === 'rejected' ? unread : answered).push('coops');
+    if (coopsCoreFailed) {
+      unread.push('coops');
+    } else if (coopsCurrentsFailed) {
+      unread.push('coops (currents)');
+      answered.push('coops');
+    } else {
+      answered.push('coops');
+    }
     (ndbcResult.status === 'rejected' ? unread : answered).push('ndbc');
 
     if (unread.length > 0) {
@@ -155,7 +177,8 @@ export const noaaMarineStationResource = resource('noaa-marine://station/{statio
       // A throttled CO-OPS catalog clears on its own after a couple of minutes, and retrying
       // "in a few moments" only re-sends into the block — so the hint names the wait instead.
       const coopsThrottled =
-        coopsResult.status === 'rejected' && isCoopsThrottled(coopsResult.reason);
+        (coopsCoreResult.status === 'rejected' && isCoopsThrottled(coopsCoreResult.reason)) ||
+        (coopsCurrentsResult.status === 'rejected' && isCoopsThrottled(coopsCurrentsResult.reason));
       throw ctx.fail(
         'source_unavailable',
         `Station ${params.station_id} could not be resolved: the ${unread.join(' and ')} ${unread.length > 1 ? 'catalogs' : 'catalog'} could not be read, and ${searched}.`,

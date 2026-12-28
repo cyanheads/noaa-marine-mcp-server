@@ -26,8 +26,9 @@ export interface CoopsStation {
   lng: number;
   name: string;
   /**
-   * Whether the station keeps daylight time. Published on `waterlevels` and `historicwl` rows;
-   * read with `timezonecorr` to place the station's local date under `lst_ldt`.
+   * Whether the station keeps daylight time. Published on `waterlevels`, `historicwl`, and
+   * `currents` rows; read with `timezonecorr` (or `timezone_offset`) to place the station's
+   * local date under `lst_ldt`.
    */
   observedst?: boolean;
   /**
@@ -43,8 +44,13 @@ export interface CoopsStation {
    */
   state?: string;
   /**
+   * Standard-time UTC offset as a string (e.g. `"-5"`), published on `currents` rows instead of
+   * `timezonecorr`.
+   */
+  timezone_offset?: string;
+  /**
    * The station's standard-time offset from UTC in hours, −11 to +12 on the water-level
-   * catalogs. Absent on `currentpredictions` rows.
+   * catalogs. Absent on `currentpredictions` and `currents` rows.
    */
   timezonecorr?: number;
   /**
@@ -61,6 +67,13 @@ export interface CoopsStation {
  * `{t,v,f}` — so only `t` and `v` are always present.
  */
 export interface CoopsDataRow {
+  /**
+   * Comma-separated processing/quality flags. Position 0 is `(I)` (`1` = inferred) on
+   * `hourly_height`, `high_low`, `daily_mean`, and verified `water_level` (`q: "v"`).
+   * On preliminary `water_level` (`q: "p"`), position 0 is an outlier sample count `(O)`,
+   * not an inferred marker.
+   */
+  f?: string;
   /** Quality flag: p=preliminary, v=verified. Sent by the `water_level` product only. */
   q?: string;
   /** Standard deviation / sigma. Sent by the `water_level` and `hourly_height` products. */
@@ -153,6 +166,18 @@ export interface CoopsCurrentRow extends CoopsCurrentRowCommon {
  */
 export type CoopsCurrent6MinRow = CoopsCurrentRowCommon;
 
+/**
+ * One observed current reading returned by `datagetter?product=currents`. All fields arrive as
+ * strings: `t` timestamp, `s` speed (knots under `english`, cm/s under `metric`), `d`
+ * flow-toward direction in degrees true, and `b` depth bin number.
+ */
+export interface CoopsObservedCurrentRow {
+  b?: string;
+  d?: string;
+  s?: string;
+  t?: string;
+}
+
 /** CO-OPS data API error envelope shape. */
 export interface CoopsErrorResponse {
   error: { message: string };
@@ -165,10 +190,11 @@ export interface CoopsStationListResponse {
 }
 
 /**
- * Supported CO-OPS station list types for the metadata endpoint. `waterlevels` lists the active
- * gauges only; `historicwl` lists the stations with a water-level record, retired gauges included
- * (whose data the API serves for their record years) and all but a few active ones. A station in
- * neither has never had a water-level gauge.
+ * Supported CO-OPS station list types for the metadata endpoint. `currents` lists active PORTS
+ * observed current meters; `waterlevels` lists the active gauges only; `historicwl` lists the
+ * stations with a water-level record, retired gauges included (whose data the API serves for
+ * their record years) and all but a few active ones. A station in neither water-level list has
+ * never had a water-level gauge.
  */
 export type CoopsStationType =
-  'tidepredictions' | 'currentpredictions' | 'waterlevels' | 'historicwl';
+  'tidepredictions' | 'currentpredictions' | 'currents' | 'waterlevels' | 'historicwl';

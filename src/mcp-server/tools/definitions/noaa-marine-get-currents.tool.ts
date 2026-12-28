@@ -1,5 +1,5 @@
 /**
- * @fileoverview noaa_marine_get_currents tool — tidal current predictions from CO-OPS.
+ * @fileoverview noaa_marine_get_currents tool — CO-OPS tidal current predictions and observed current meters.
  * @module mcp-server/tools/definitions/noaa-marine-get-currents.tool
  */
 
@@ -9,7 +9,16 @@ import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { clampLimit, limitSchema, offsetSchema } from '@/mcp-server/tools/limit-clamp.js';
 import { stationNameGuard } from '@/mcp-server/tools/station-name-guard.js';
 import { getCoopsService, isCoopsBodyError } from '@/services/coops/coops-service.js';
-import { COOPS_DATE_FORM, validateCoopsDateRange } from '@/services/coops/date-range.js';
+import {
+  parseObservedCurrentRows,
+  resolveCurrentMeterDepth,
+} from '@/services/coops/current-meter.js';
+import {
+  autumnDstNotice,
+  COOPS_DATE_FORM,
+  dstClockChangeDates,
+  validateCoopsDateRange,
+} from '@/services/coops/date-range.js';
 import { pageDisclosure, pageNotice, pageRows } from '@/services/coops/row-page.js';
 import type { CoopsCurrent6MinRow, CoopsCurrentRow } from '@/services/coops/types.js';
 
@@ -57,7 +66,7 @@ function meanBearing(row: CoopsCurrent6MinRow | CoopsCurrentRow, sense: FlowSens
 
 export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
   title: 'Get Tidal Currents',
-  description: `Tidal current predictions for a CO-OPS current station: max flood and ebb speeds, slack times, and mean flood and ebb bearings. For observed NDBC ocean-current measurements by depth, use noaa_marine_get_current_profile. MAX_SLACK (default, up to 365 days) returns peak and slack events for passage planning. 6min (up to 31 days) returns a continuous curve for a harmonic bin. A subordinate bin returns max/slack events with a notice and empty predictions. Select a depth bin from bins[] on a noaa_marine_find_stations current row, or let CO-OPS choose its default. The response echoes the answered bin and depth. When CO-OPS returns a statement about weak and variable currents, the notice carries its wording and the requested series is empty. Both intervals page the returned series by row count from offset, up to limit. A partial page reports rows_matched, rows_returned, and next_offset. Use noaa_marine_find_stations with types=["current"] for alphanumeric current station IDs such as ACT4176.`,
+  description: `Tidal current predictions (default, series="predicted") and observed current-meter readings (series="observed") for a CO-OPS current station. For observed NDBC ocean-current profiles by depth, use noaa_marine_get_current_profile. In predicted mode, MAX_SLACK (default, up to 365 days) returns peak flood/ebb and slack events with mean flood/ebb bearings, and 6min (up to 31 days) returns a continuous curve for a harmonic bin (a subordinate bin returns max/slack events with a notice and empty predictions; weak-and-variable statements return an empty series with the statement in notice). In observed mode (up to 31 days; interval is ignored), queries CO-OPS current meters (active PORTS meters such as cb0102 flagged observed_currents: true in noaa_marine_find_stations, or historical Survey meters such as PUG1701 with an explicit bin) and returns observations[] with measured speed and flow-toward direction. Meter bin numbers and defaults can differ from prediction bins[]; depth for observed calls comes from the station's top-level deployment metadata when the requested dates fall within it and is null otherwise. All series page by row count from offset up to limit, reporting rows_matched, rows_returned, and next_offset on partial pages.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -65,7 +74,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       .string()
       .regex(/^[A-Za-z0-9_-]{1,20}$/)
       .describe(
-        'CO-OPS current station ID (alphanumeric, e.g. "ACT4176"). Obtain from noaa_marine_find_stations with types=["current"].',
+        'CO-OPS current station ID (alphanumeric, e.g. "ACT4176" for predictions, "cb0102" or "PUG1701" for observed current meters). Obtain from noaa_marine_find_stations (types=["current"] for predictions, or rows with observed_currents=true for active meters).',
       ),
     begin_date: z
       .string()
@@ -75,6 +84,12 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       .string()
       .regex(COOPS_DATE_FORM, 'Must be YYYYMMDD or YYYY-MM-DD, e.g. "20240607" or "2024-06-07".')
       .describe('End date (inclusive), YYYYMMDD or YYYY-MM-DD, e.g. "20240607" or "2024-06-07".'),
+    series: z
+      .enum(['predicted', 'observed'])
+      .default('predicted')
+      .describe(
+        'Current series to fetch: "predicted" (default) returns CO-OPS tidal-current predictions (events[] or predictions[]); "observed" returns measured readings from a CO-OPS current meter (observations[], up to 31 days; interval is ignored).',
+      ),
     time_zone: z
       .enum(['lst_ldt', 'gmt', 'lst'])
       .default('lst_ldt')
@@ -91,21 +106,21 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       .enum(['MAX_SLACK', '6min'])
       .default('MAX_SLACK')
       .describe(
-        'MAX_SLACK (default, up to 365 days) returns max flood, max ebb, and slack events. 6min (up to 31 days) returns a continuous curve for harmonic bins and max/slack events for subordinate bins.',
+        'For series="predicted": MAX_SLACK (default, up to 365 days) returns max flood, max ebb, and slack events; 6min (up to 31 days) returns a continuous curve for harmonic bins and max/slack events for subordinate bins. Ignored when series="observed".',
       ),
     bin: z
       .number()
       .int()
       .optional()
       .describe(
-        'Depth bin to predict for, taken from the bins[] array on a noaa_marine_find_stations current row (e.g. 15, 10 or 1 at PUG1515). Omit to let CO-OPS choose its default. A bin the station does not publish comes back as bin_unavailable naming the bins it does.',
+        'Depth bin number. For series="predicted", choose from bins[] on a noaa_marine_find_stations current row (e.g. 15, 10, or 1 at PUG1515) or omit for CO-OPS\'s default. For series="observed", meter bins and defaults can differ from prediction bins[]; omit on active PORTS meters (e.g. cb0102) for NOAA\'s default, or pass an explicit bin (required for historical Survey meters such as PUG1701). An invalid bin returns bin_unavailable naming valid bins when available.',
       ),
     offset: offsetSchema(
-      'Row offset into the returned series, whether max/slack events or a 6-minute curve. 0 (default) starts at the first row; pass next_offset from a previous call to continue. An offset past the last row returns an empty page.',
+      'Row offset into the returned series (max/slack events, 6-minute predictions, or observed readings). 0 (default) starts at the first row; pass next_offset from a previous call to continue. An offset past the last row returns an empty page.',
     ),
     limit: limitSchema(
       'noaa_marine_get_currents',
-      'Rows to return on this page from the series CO-OPS returned, either max/slack events or 6-minute rows.',
+      'Rows to return on this page from the series CO-OPS returned (max/slack events, 6-minute predictions, or observed readings).',
     ),
   }),
   inputAliases: { start_date: 'begin_date', startDate: 'begin_date' },
@@ -122,13 +137,13 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       .number()
       .nullable()
       .describe(
-        'Depth bin CO-OPS answered with — the requested bin or the default it selected. Null when CO-OPS returned no prediction rows.',
+        'Depth bin CO-OPS answered with — the requested bin or the default it selected. Null when CO-OPS returned no rows carrying a bin.',
       ),
     depth: z
       .number()
       .nullable()
       .describe(
-        'Depth of the returned bin, in the requested units: feet under english, meters under metric. Distinct from the bins[].depth on a noaa_marine_find_stations row, which the catalog always publishes in feet. Null when CO-OPS publishes no depth for the bin, or when the response carried no prediction rows.',
+        'Depth of the returned bin, in the requested units: feet under english, meters under metric. Distinct from bins[].depth on a noaa_marine_find_stations row, which lists prediction bins in feet. For series="observed", depth comes from the meter\'s top-level deployment metadata only when the requested dates fall within that deployment, and is null otherwise (never inferred from prediction bins[]).',
       ),
     events: z
       .array(
@@ -183,7 +198,27 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       )
       .optional()
       .describe(
-        '6-minute continuous current predictions from offset up to limit. Present for 6min, and empty when CO-OPS answered with events or a statement — read notice for details.',
+        '6-minute continuous current predictions from offset up to limit. Present for series="predicted" with interval="6min", and empty when CO-OPS answered with events or a statement — read notice for details.',
+      ),
+    observations: z
+      .array(
+        z
+          .object({
+            time: z.string().describe('Observation datetime in the requested time zone.'),
+            speed: z
+              .number()
+              .describe(
+                'Observed current speed in the requested units: knots under english, cm/s under metric.',
+              ),
+            direction: z
+              .number()
+              .describe('Observed current flow-toward direction in true degrees (0–360).'),
+          })
+          .describe('A single observed CO-OPS current-meter reading.'),
+      )
+      .optional()
+      .describe(
+        'Observed CO-OPS current-meter readings oldest first, paged from offset up to limit. Present when series="observed".',
       ),
   }),
 
@@ -192,7 +227,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       .string()
       .optional()
       .describe(
-        "CO-OPS's statement about the station, an explanation when 6min returns events, or page coverage and how to reach the next page. Opens with the requested and applied values when limit was clamped to its cap.",
+        "CO-OPS's statement about the station, an explanation when 6min returns events, any autumn daylight-saving clock-back date in an lst_ldt 6min curve or observed range where CO-OPS omits the first 01:00 hour, or page coverage and how to reach the next page. Opens with the requested and applied values when limit was clamped to its cap.",
       ),
     truncated: z
       .boolean()
@@ -205,14 +240,14 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       .int()
       .optional()
       .describe(
-        'Prediction rows the requested date range matched, before the page was cut. Absent when the whole matched series was returned.',
+        'Rows the requested date range matched, before the page was cut. Absent when the whole matched series was returned.',
       ),
     rows_returned: z
       .number()
       .int()
       .optional()
       .describe(
-        'Rows this page carries in the returned events or predictions series. Absent when the whole matched series was returned.',
+        'Rows this page carries in the returned events, predictions, or observations series. Absent when the whole matched series was returned.',
       ),
     page_offset: z
       .number()
@@ -260,9 +295,9 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
     {
       reason: 'date_range_exceeded',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The request exceeds the CO-OPS date span limit for the selected interval.',
+      when: 'The request exceeds the CO-OPS date span limit for the selected series and interval.',
       recovery:
-        'Split the date range into calls within the reported limit (31 days for 6min or 365 days for MAX_SLACK by default).',
+        'Split the date range into calls within the reported limit (31 days for observed currents or 6min predictions, 365 days for MAX_SLACK).',
     },
     {
       reason: 'no_predictions',
@@ -281,9 +316,30 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
     {
       reason: 'bin_unavailable',
       code: JsonRpcErrorCode.InvalidParams,
-      when: 'CO-OPS rejected the requested bin because the station publishes no predictions at that bin.',
+      when: 'CO-OPS rejected the requested bin because the station publishes no predictions or observed currents at that bin.',
       recovery:
-        'Read bins[] on the station row from noaa_marine_find_stations and retry with one of those bin numbers, or omit bin to let CO-OPS choose its default.',
+        "Retry with one of the station's valid bin numbers (from available_bins when returned, or bins[] on noaa_marine_find_stations for predictions), or omit bin to let CO-OPS choose its default.",
+    },
+    {
+      reason: 'bin_required',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'CO-OPS rejected an observed-currents request for a historical currents survey because no bin number was supplied.',
+      recovery:
+        'Pass an explicit bin number (from available_bins when returned or the station\'s survey bins) and retry with series="observed".',
+    },
+    {
+      reason: 'no_current_meter',
+      code: JsonRpcErrorCode.NotFound,
+      when: 'Observed currents were requested for a known CO-OPS station confirmed not to have a current meter.',
+      recovery:
+        'Use series="predicted" for tidal-current predictions, or search noaa_marine_find_stations for a station with observed_currents=true.',
+    },
+    {
+      reason: 'no_data',
+      code: JsonRpcErrorCode.NotFound,
+      when: 'Station has or may have a current meter, but CO-OPS returned no observed current readings for the requested date range.',
+      recovery:
+        'Try a different date range within the meter deployment period, or use series="predicted" for tidal-current predictions.',
     },
     {
       reason: 'upstream_throttled',
@@ -310,6 +366,202 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
     if (!range.ok) {
       throw ctx.fail('invalid_date_range', range.error);
     }
+
+    const svc = getCoopsService();
+
+    if (input.series === 'observed') {
+      const observedMaxDays = 31;
+      if (range.spanDays > observedMaxDays) {
+        throw ctx.fail(
+          'date_range_exceeded',
+          `Date range of ${range.spanDays} days exceeds the CO-OPS limit of ${observedMaxDays} days for observed currents.`,
+          { max_days: observedMaxDays },
+        );
+      }
+
+      const [obsResult] = await Promise.allSettled([
+        svc.fetchObservedCurrents(
+          {
+            station: input.station_id,
+            begin_date: range.beginDate,
+            end_date: range.endDate,
+            time_zone: input.time_zone,
+            units: input.units,
+            ...(input.bin !== undefined ? { bin: input.bin } : {}),
+          },
+          ctx,
+        ),
+      ]);
+
+      if (obsResult.status === 'rejected') {
+        const err = obsResult.reason;
+        if (isCoopsBodyError(err)) {
+          if (err.coopsReason === 'date_range_exceeded') {
+            const limit = err.maxDays;
+            throw ctx.fail(
+              'date_range_exceeded',
+              limit === undefined
+                ? 'CO-OPS rejected the date span for observed currents as too long.'
+                : `CO-OPS rejected the date span for observed currents and reported a limit of ${limit} days.`,
+              limit === undefined ? undefined : { max_days: limit },
+            );
+          }
+          if (err.coopsReason === 'bin_unavailable') {
+            const meterRead = await svc.readCurrentMeterMetadata(input.station_id, ctx);
+            const validBins =
+              meterRead.kind === 'read' ? meterRead.data.bins.map((b) => b.num) : [];
+            const defaultHint =
+              meterRead.kind === 'read' && meterRead.data.realTimeBin !== null
+                ? `, or omit bin to use the station's default (bin ${meterRead.data.realTimeBin})`
+                : '';
+            throw ctx.fail(
+              'bin_unavailable',
+              `Station ${input.station_id} does not serve observed currents at bin ${input.bin}.`,
+              validBins.length > 0
+                ? {
+                    available_bins: validBins,
+                    recovery: {
+                      hint: `Station ${input.station_id} serves observed current bins ${validBins.join(', ')} — retry with one of those${defaultHint}.`,
+                    },
+                  }
+                : undefined,
+            );
+          }
+          if (err.coopsReason === 'bin_required') {
+            const meterRead = await svc.readCurrentMeterMetadata(input.station_id, ctx);
+            const validBins =
+              meterRead.kind === 'read' ? meterRead.data.bins.map((b) => b.num) : [];
+            throw ctx.fail(
+              'bin_required',
+              `Station ${input.station_id} is a currents survey and requires an explicit bin number.`,
+              validBins.length > 0
+                ? {
+                    available_bins: validBins,
+                    recovery: {
+                      hint: `Pass an explicit bin for station ${input.station_id} (available meter bins: ${validBins.join(', ')}) and retry with series="observed".`,
+                    },
+                  }
+                : undefined,
+            );
+          }
+          if (err.coopsReason === 'product_not_offered') {
+            // Confirm non-meter strictly from mdapi (no deployments/bins) before reporting
+            // no_current_meter; otherwise treat as no_data for this date window.
+            const meterRead = await svc.readCurrentMeterMetadata(input.station_id, ctx);
+            if (meterRead.kind === 'read' && !meterRead.data.hasCurrentMeter) {
+              throw ctx.fail(
+                'no_current_meter',
+                `Station ${input.station_id} does not have a CO-OPS current meter.`,
+              );
+            }
+            throw ctx.fail(
+              'no_data',
+              `No observed current data for station ${input.station_id} in the requested date range.`,
+            );
+          }
+          if (err.coopsReason === 'no_data' || err.coopsReason === 'no_predictions') {
+            throw ctx.fail(
+              'no_data',
+              `No observed current data for station ${input.station_id} in the requested date range.`,
+            );
+          }
+          // station_error (Wrong Station ID / invalid station): distinguish known non-meter stations.
+          const knownNonMeter = await svc.isKnownNonMeterStation(input.station_id, ctx);
+          if (knownNonMeter) {
+            throw ctx.fail(
+              'no_current_meter',
+              `Station ${input.station_id} is a CO-OPS station without a current meter.`,
+            );
+          }
+          throw ctx.fail(
+            'station_not_found',
+            `CO-OPS does not have current data for station ${input.station_id} — use noaa_marine_find_stations to find a valid station.`,
+          );
+        }
+        if (err instanceof McpError && err.data?.status === 400) {
+          const knownNonMeter = await svc.isKnownNonMeterStation(input.station_id, ctx);
+          if (knownNonMeter) {
+            throw ctx.fail(
+              'no_current_meter',
+              `Station ${input.station_id} is a CO-OPS station without a current meter.`,
+            );
+          }
+          throw ctx.fail(
+            'station_not_found',
+            `CO-OPS rejected station ${input.station_id} — use noaa_marine_find_stations to find a valid station.`,
+          );
+        }
+        throw err;
+      }
+
+      const parsed = parseObservedCurrentRows(obsResult.value.data);
+      if (parsed.observations.length === 0) {
+        throw ctx.fail(
+          'no_data',
+          `No observed current data for station ${input.station_id} in the requested date range.`,
+        );
+      }
+
+      // Best-effort current-meter metadata (cached 6 h, 5 s budget, no retry) supplies
+      // deployment-window depth, observedst, and fallback station name (when datagetter returns "null").
+      const meterRead = await svc.readCurrentMeterMetadata(input.station_id, ctx);
+      const meterMeta = meterRead.kind === 'read' ? meterRead.data : undefined;
+
+      const stationName =
+        obsResult.value.stationName ??
+        meterMeta?.name ??
+        (await svc.findCurrentStationName(input.station_id, ctx)) ??
+        input.station_id;
+
+      const depth = meterMeta
+        ? resolveCurrentMeterDepth(
+            meterMeta,
+            parsed.bin,
+            range.beginDate,
+            range.endDate,
+            input.units,
+          )
+        : null;
+
+      const dstDates =
+        input.time_zone === 'lst_ldt'
+          ? dstClockChangeDates(range.beginDate, range.endDate)
+          : undefined;
+      let dstNotice: string | undefined;
+      if (dstDates && dstDates.autumn.length > 0) {
+        const observedst = meterMeta?.observedst ?? svc.cachedStationObservedDst(input.station_id);
+        if (observedst !== false) dstNotice = autumnDstNotice(dstDates.autumn, observedst);
+      }
+
+      const limit = clampLimit('noaa_marine_get_currents', input.limit, ctx);
+      const page = pageRows(parsed.observations, { limit: limit.applied, offset: input.offset });
+      if (!page.whole) ctx.enrich(pageDisclosure(page));
+      const notice = [
+        limit.notice,
+        dstNotice,
+        page.whole ? undefined : pageNotice(page, 'observations'),
+      ]
+        .filter(Boolean)
+        .join(' ');
+      if (notice) ctx.enrich.notice(notice);
+
+      ctx.log.info('Observed currents fetched', {
+        station_id: input.station_id,
+        bin: parsed.bin,
+        count: page.rows.length,
+        matched: page.matched,
+      });
+
+      return {
+        station_id: input.station_id,
+        station_name: stationName,
+        units: input.units,
+        bin: parsed.bin,
+        depth,
+        observations: page.rows,
+      };
+    }
+
     const maxDays = input.interval === '6min' ? 31 : 365;
     if (range.spanDays > maxDays) {
       throw ctx.fail(
@@ -318,8 +570,6 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
         { max_days: maxDays },
       );
     }
-
-    const svc = getCoopsService();
 
     // Fetch station list (for name resolution) and predictions in parallel.
     // CO-OPS currents_predictions API does not return station metadata — station list is best-effort.
@@ -530,9 +780,19 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       };
     });
 
+    const dstDates =
+      input.time_zone === 'lst_ldt'
+        ? dstClockChangeDates(range.beginDate, range.endDate)
+        : undefined;
+    let dstNotice: string | undefined;
+    if (dstDates && dstDates.autumn.length > 0) {
+      const observedst = await svc.readStationObservedDst(stationMeta?.id ?? input.station_id, ctx);
+      if (observedst !== false) dstNotice = autumnDstNotice(dstDates.autumn, observedst);
+    }
+
     const page = pageRows(predictions, { limit: limit.applied, offset: input.offset });
     if (!page.whole) ctx.enrich(pageDisclosure(page));
-    notify(page.whole ? undefined : pageNotice(page, 'predictions'));
+    notify(dstNotice, page.whole ? undefined : pageNotice(page, 'predictions'));
 
     ctx.log.info('Current predictions (6min) fetched', {
       station_id: input.station_id,
@@ -578,6 +838,15 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       }
     } else if (result.predictions) {
       lines.push('**6-min predictions:** none returned.');
+    }
+
+    if (result.observations?.length) {
+      lines.push(`**Observed currents** (${result.observations.length} readings):`);
+      for (const o of result.observations) {
+        lines.push(`${escapeMarkdownInline(o.time)}: ${o.speed} ${speedUnit} @${o.direction}°`);
+      }
+    } else if (result.observations) {
+      lines.push('**Observed currents:** none returned.');
     }
 
     return [{ type: 'text', text: lines.join('\n') }];

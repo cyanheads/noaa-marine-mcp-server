@@ -1,0 +1,260 @@
+{
+  "count": 27,
+  "stnId": "9447130",
+  "stnName": "Seattle, WA",
+  "lat": "47.60264",
+  "lon": "-122.3393",
+  "DecadalProjection": [
+    {
+      "minor": [
+        {
+          "decade": 2020,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 3,
+          "intLow": 3,
+          "intermediate": 3,
+          "intHigh": 3,
+          "high": 3
+        },
+        {
+          "decade": 2030,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 4,
+          "intLow": 4,
+          "intermediate": 5,
+          "intHigh": 5,
+          "high": 5
+        },
+        {
+          "decade": 2040,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 5,
+          "intLow": 6,
+          "intermediate": 7,
+          "intHigh": 8,
+          "high": 10
+        },
+        {
+          "decade": 2050,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 7,
+          "intLow": 9,
+          "intermediate": 10,
+          "intHigh": 15,
+          "high": 25
+        },
+        {
+          "decade": 2060,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 9,
+          "intLow": 15,
+          "intermediate": 20,
+          "intHigh": 45,
+          "high": 80
+        },
+        {
+          "decade": 2070,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 10,
+          "intLow": 20,
+          "intermediate": 40,
+          "intHigh": 120,
+          "high": 215
+        },
+        {
+          "decade": 2080,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 15,
+          "intLow": 35,
+          "intermediate": 85,
+          "intHigh": 235,
+          "high": 340
+        },
+        {
+          "decade": 2090,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 20,
+          "intLow": 50,
+          "intermediate": 170,
+          "intHigh": 330,
+          "high": 365
+        },
+        {
+          "decade": 2100,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 25,
+          "intLow": 75,
+          "intermediate": 275,
+          "intHigh": 360,
+          "high": 365
+        }
+      ],
+      "moderate": [
+        {
+          "decade": 2020,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 0,
+          "intLow": 0,
+          "intermediate": 0,
+          "intHigh": 0,
+          "high": 0
+        },
+        {
+          "decade": 2030,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 0,
+          "intLow": 0,
+          "intermediate": 0,
+          "intHigh": 0,
+          "high": 0
+        },
+        {
+          "decade": 2040,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 0,
+          "intLow": 0,
+          "intermediate": 0,
+          "intHigh": 1,
+          "high": 1
+        },
+        {
+          "decade": 2050,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 0,
+          "intLow": 1,
+          "intermediate": 1,
+          "intHigh": 2,
+          "high": 3
+        },
+        {
+          "decade": 2060,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 1,
+          "intLow": 1,
+          "intermediate": 2,
+          "intHigh": 6,
+          "high": 15
+        },
+        {
+          "decade": 2070,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 1,
+          "intLow": 2,
+          "intermediate": 5,
+          "intHigh": 25,
+          "high": 70
+        },
+        {
+          "decade": 2080,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 1,
+          "intLow": 4,
+          "intermediate": 15,
+          "intHigh": 85,
+          "high": 230
+        },
+        {
+          "decade": 2090,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 2,
+          "intLow": 7,
+          "intermediate": 40,
+          "intHigh": 210,
+          "high": 350
+        },
+        {
+          "decade": 2100,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 3,
+          "intLow": 10,
+          "intermediate": 120,
+          "intHigh": 330,
+          "high": 365
+        }
+      ],
+      "major": [
+        {
+          "decade": 2020,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 0,
+          "intLow": 0,
+          "intermediate": 0,
+          "intHigh": 0,
+          "high": 0
+        },
+        {
+          "decade": 2030,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 0,
+          "intLow": 0,
+          "intermediate": 0,
+          "intHigh": 0,
+          "high": 0
+        },
+        {
+          "decade": 2040,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 0,
+          "intLow": 0,
+          "intermediate": 0,
+          "intHigh": 0,
+          "high": 0
+        },
+        {
+          "decade": 2050,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 0,
+          "intLow": 0,
+          "intermediate": 0,
+          "intHigh": 0,
+          "high": 0
+        },
+        {
+          "decade": 2060,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 0,
+          "intLow": 0,
+          "intermediate": 0,
+          "intHigh": 0,
+          "high": 0
+        },
+        {
+          "decade": 2070,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 0,
+          "intLow": 0,
+          "intermediate": 0,
+          "intHigh": 0,
+          "high": 3
+        },
+        {
+          "decade": 2080,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 0,
+          "intLow": 0,
+          "intermediate": 0,
+          "intHigh": 4,
+          "high": 35
+        },
+        {
+          "decade": 2090,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 0,
+          "intLow": 0,
+          "intermediate": 1,
+          "intHigh": 25,
+          "high": 190
+        },
+        {
+          "decade": 2100,
+          "source": "https://sealevel.globalchange.gov/internal_resources/756/noaa-nos-techrpt01-global-regional-SLR-scenarios-US.pdf",
+          "low": 0,
+          "intLow": 0,
+          "intermediate": 8,
+          "intHigh": 125,
+          "high": 340
+        }
+      ]
+    }
+  ]
+}

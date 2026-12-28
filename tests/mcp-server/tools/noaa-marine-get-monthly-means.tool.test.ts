@@ -4,6 +4,7 @@
  * @module tests/mcp-server/tools/noaa-marine-get-monthly-means.tool.test
  */
 
+import { readFileSync } from 'node:fs';
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
@@ -20,6 +21,7 @@ import {
   coopsEndpoint,
   installCoopsFake,
 } from '../../support/coops-http.js';
+import { SEATTLE_9447130 } from '../../support/coops-station-records.js';
 import {
   healthyTrends,
   TRENDS_ENGLISH,
@@ -95,17 +97,44 @@ function coastalSeries(year: number, month: number, count: number): Record<strin
   });
 }
 
+/** Default mdapi station record answering any station ID in monthly-means tests. */
+function defaultStationRecord(url: URL): Response {
+  const id =
+    url.pathname
+      .split('/')
+      .pop()
+      ?.replace(/\.json$/i, '') ?? '9447130';
+  if (id === '9447130') return Response.json(SEATTLE_9447130);
+  return Response.json({
+    count: 1,
+    units: null,
+    stations: [
+      {
+        id,
+        name: 'Station',
+        greatlakes: id === '9087044',
+        floodlevels: null,
+        datums: { epoch: id === '9087044' ? null : '1983-2001', units: 'meters', datums: [] },
+        disclaimers: { disclaimers: [] },
+      },
+    ],
+    self: null,
+  });
+}
+
 /**
- * CO-OPS answering `monthly_mean` with these rows and the sea-level trend list with `trends`, by
- * default NOAA's list as published. Any other request fails the test.
+ * CO-OPS answering `monthly_mean` with these rows, the sea-level trend list with `trends`, and
+ * the mdapi station record with `station`. Any other request fails the test.
  */
 function monthlyCoops(
   rows: readonly Record<string, string>[],
   name = 'Seattle',
   trends: (url: URL) => Response = healthyTrends,
+  station: (url: URL) => Response = defaultStationRecord,
 ): CoopsResponder {
   return (endpoint, url) => {
     if (endpoint === 'trends') return trends(url);
+    if (endpoint === 'station') return station(url);
     if (endpoint !== 'data' || url.searchParams.get('product') !== 'monthly_mean') {
       throw new Error(`Unexpected CO-OPS ${endpoint} request: ${url}`);
     }
@@ -299,6 +328,7 @@ describe('noaa_marine_get_monthly_means', () => {
         [
           '## Monthly Means — Seattle (9447130)',
           '**Datum:** MLLW · **Units:** english · **Range:** 20250301–20250331',
+          '**Datum epoch:** 1983-2001',
           '**NOAA sea-level trend:** 0.82 ± 0.03 inches/decade, 1899-01-15 to 2025-12-15',
           '',
           '**Months** (1 records):',
@@ -955,6 +985,7 @@ describe('noaa_marine_get_monthly_means', () => {
       expect(upstream.calls.map((call) => coopsEndpoint(call.request.url))).toEqual([
         'data',
         'trends',
+        'station',
       ]);
       expect(callsTo(upstream, 'trends')[0]?.searchParams.has('units')).toBe(false);
     });
@@ -1142,6 +1173,10 @@ describe('noaa_marine_get_monthly_means', () => {
           respond: () =>
             Response.json({ metadata: { name: 'Seattle' }, data: [coastalRow(2025, 3)] }),
         },
+        {
+          match: (request) => coopsEndpoint(request.url) === 'station',
+          respond: () => Response.json(SEATTLE_9447130),
+        },
         { match: (request) => coopsEndpoint(request.url) === 'trends', respond: hangingTrends },
       ]);
       upstream.install();
@@ -1165,6 +1200,10 @@ describe('noaa_marine_get_monthly_means', () => {
           match: (request) => coopsEndpoint(request.url) === 'data',
           respond: () =>
             Response.json({ metadata: { name: 'Seattle' }, data: [coastalRow(2025, 3)] }),
+        },
+        {
+          match: (request) => coopsEndpoint(request.url) === 'station',
+          respond: () => Response.json(SEATTLE_9447130),
         },
         {
           match: (request) => coopsEndpoint(request.url) === 'trends',
@@ -1263,6 +1302,227 @@ describe('noaa_marine_get_monthly_means', () => {
       expect(output.required).not.toContain('noaa_trend');
       expect(noaaMarineGetMonthlyMeans.description).toContain('noaa_trend');
       expect(noaaMarineGetMonthlyMeans.enrichment?.notice?.description).toContain('noaa_trend');
+    });
+  });
+
+  describe('station disclaimers and datum_epoch (#76)', () => {
+    const loadFixture = (name: string) =>
+      JSON.parse(
+        readFileSync(new URL(`../../fixtures/coops/${name}`, import.meta.url), 'utf8'),
+      ) as object;
+
+    const NIAGARA_9063007 = loadFixture('mdapi-station-9063007.json');
+    const ARANSAS_8775241 = loadFixture('mdapi-station-8775241.json');
+    const GRAND_ISLE_8761724 = loadFixture('mdapi-station-8761724.json');
+    const ST_HELENS_9439201_LIVE = loadFixture('mdapi-station-9439201.json');
+    const MARCH = { begin_date: '20250301', end_date: '20250331' };
+
+    it('returns TCOON caution and datum_epoch on 8775241 MLLW, on both surfaces', async () => {
+      const upstream = fake(
+        monthlyCoops([coastalRow(2025, 3)], 'Aransas, Aransas Pass', healthyTrends, () =>
+          Response.json(ARANSAS_8775241),
+        ),
+      );
+      const result = await runToolContract(noaaMarineGetMonthlyMeans, {
+        station_id: '8775241',
+        ...MARCH,
+      });
+      const structured = result.structuredContent as Structured & {
+        datum_epoch?: string;
+        station_disclaimers?: string[];
+      };
+
+      expect(result.isError).toBeFalsy();
+      expect(structured.datum_epoch).toBe('1983-2001');
+      expect(structured.station_disclaimers).toHaveLength(1);
+      expect(structured.station_disclaimers?.[0]).toContain(
+        'Texas Coastal Ocean Observation Network (TCOON)',
+      );
+      const text = textOf(result);
+      expect(text).toContain('**Datum epoch:** 1983-2001');
+      expect(text).toContain('**Station disclaimers:**');
+      expect(text).toContain('Texas Coastal Ocean Observation Network (TCOON)');
+      expect(callsTo(upstream, 'station')).toHaveLength(1);
+      expect(callsTo(upstream, 'station')[0]!.searchParams.get('expand')).toBe(
+        'floodlevels,datums,disclaimers',
+      );
+    });
+
+    it('returns Niagara caution with mailto link and omits datum_epoch on 9063007 IGLD', async () => {
+      fake(
+        monthlyCoops([greatLakesRow(2025, 3)], 'Ashland Ave', healthyTrends, () =>
+          Response.json(NIAGARA_9063007),
+        ),
+      );
+      const result = await runToolContract(noaaMarineGetMonthlyMeans, {
+        station_id: '9063007',
+        datum: 'IGLD',
+        ...MARCH,
+      });
+      const structured = result.structuredContent as Structured & {
+        datum_epoch?: string;
+        station_disclaimers?: string[];
+      };
+
+      expect(structured).not.toHaveProperty('datum_epoch');
+      expect(structured.station_disclaimers).toEqual([
+        'Water Level data from this station not to be used for navigation. For more information please contact CO-OPS User Services (mailto:tide.predictions@noaa.gov).',
+      ]);
+      expect(textOf(result)).toContain('CO-OPS User Services (mailto:tide.predictions@noaa.gov)');
+      expect(textOf(result)).not.toContain('**Datum epoch:**');
+    });
+
+    it('returns 2012-2016 epoch on 8761724 MLLW, omits epoch on NAVD/STND/CRD, and preserves CRD disclaimer', async () => {
+      const upstream = fake(
+        monthlyCoops([coastalRow(2025, 3)], 'Station', healthyTrends, (url) => {
+          const id = url.pathname.split('/').pop()!.replace('.json', '');
+          if (id === '8761724') return Response.json(GRAND_ISLE_8761724);
+          if (id === '9439201') return Response.json(ST_HELENS_9439201_LIVE);
+          return Response.json(SEATTLE_9447130);
+        }),
+      );
+
+      const grandIsle = await runToolContract(noaaMarineGetMonthlyMeans, {
+        station_id: '8761724',
+        datum: 'MLLW',
+        ...MARCH,
+      });
+      expect(grandIsle.structuredContent).toMatchObject({ datum_epoch: '2012-2016' });
+      expect(grandIsle.structuredContent).not.toHaveProperty('station_disclaimers');
+
+      for (const datum of ['NAVD', 'STND'] as const) {
+        const res = await runToolContract(noaaMarineGetMonthlyMeans, {
+          station_id: '9447130',
+          datum,
+          ...MARCH,
+        });
+        expect(res.structuredContent).not.toHaveProperty('datum_epoch');
+      }
+
+      const stHelensMllw = await runToolContract(noaaMarineGetMonthlyMeans, {
+        station_id: '9439201',
+        datum: 'MLLW',
+        ...MARCH,
+      });
+      expect(stHelensMllw.structuredContent).toMatchObject({ datum_epoch: '1983-2001' });
+      expect(
+        (stHelensMllw.structuredContent as { station_disclaimers?: string[] })
+          .station_disclaimers?.[0],
+      ).toContain('Columbia River Datum (CRD) (https://tidesandcurrents.noaa.gov/crd.html)');
+
+      const stHelensCrd = await runToolContract(noaaMarineGetMonthlyMeans, {
+        station_id: '9439201',
+        datum: 'CRD',
+        ...MARCH,
+      });
+      expect(stHelensCrd.structuredContent).not.toHaveProperty('datum_epoch');
+      expect(
+        (stHelensCrd.structuredContent as { station_disclaimers?: string[] })
+          .station_disclaimers?.[0],
+      ).toContain('Columbia River Datum (CRD) (https://tidesandcurrents.noaa.gov/crd.html)');
+
+      // One cached station read per unique station across multiple datums
+      expect(callsTo(upstream, 'station')).toHaveLength(3);
+    });
+
+    it('makes zero station metadata requests when monthly_mean fails (invalid station, datum, no_data, or 403)', async () => {
+      for (const respond of [
+        coopsError(' The station is not a valid station or there is system error.', 400),
+        coopsError('There is no IGLD for the station: 9447130', 400),
+        coopsError(NOT_OFFERED),
+        () => new Response('{"message":"Forbidden"}', { status: 403 }),
+      ]) {
+        http?.restore();
+        const upstream = fake(respond);
+        const result = await runToolContract(noaaMarineGetMonthlyMeans, {
+          station_id: '9447130',
+          ...MARCH,
+        });
+        expect(result.isError).toBe(true);
+        expect(callsTo(upstream, 'station')).toHaveLength(0);
+      }
+    });
+
+    it('keeps months intact with one failure notice when station metadata fails or is throttled, and propagates caller abort', async () => {
+      const failedHttp = fake(
+        monthlyCoops(
+          [coastalRow(2025, 3)],
+          'Seattle',
+          healthyTrends,
+          () => new Response('down', { status: 503 }),
+        ),
+      );
+      const failed = await runToolContract(noaaMarineGetMonthlyMeans, {
+        station_id: '9447130',
+        ...MARCH,
+      });
+      const failedStructured = failed.structuredContent as Structured & { notice?: string };
+      expect(failed.isError).toBeFalsy();
+      expect(failedStructured.months).toHaveLength(1);
+      expect(failedStructured).not.toHaveProperty('datum_epoch');
+      expect(failedStructured).not.toHaveProperty('station_disclaimers');
+      expect(failedStructured.notice).toContain('The station metadata read failed');
+      expect(callsTo(failedHttp, 'station')).toHaveLength(1);
+
+      http?.restore();
+      fake(
+        monthlyCoops(
+          [coastalRow(2025, 3)],
+          'Seattle',
+          healthyTrends,
+          () => new Response('{"message":"Forbidden"}', { status: 403 }),
+        ),
+      );
+      const throttled = await runToolContract(noaaMarineGetMonthlyMeans, {
+        station_id: '9447130',
+        ...MARCH,
+      });
+      const throttleNotice = String((throttled.structuredContent as { notice?: string }).notice);
+      expect(throttleNotice).toContain('HTTP 403');
+      expect(throttleNotice).toContain('couple of minutes');
+
+      // Caller cancellation during station metadata read propagates
+      http?.restore();
+      const caller = new AbortController();
+      const stationRequests: Request[] = [];
+      const abortHttp = createFetchMock([
+        {
+          match: (r) => coopsEndpoint(r.url) === 'data',
+          respond: () =>
+            Response.json({ metadata: { name: 'Seattle' }, data: [coastalRow(2025, 3)] }),
+        },
+        {
+          match: (r) => coopsEndpoint(r.url) === 'trends',
+          respond: (r) => healthyTrends(new URL(r.url)),
+        },
+        {
+          match: (r) => coopsEndpoint(r.url) === 'station',
+          respond: (request) => {
+            stationRequests.push(request);
+            return new Promise<Response>((_, reject) => {
+              request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+                once: true,
+              });
+            });
+          },
+        },
+      ]);
+      abortHttp.install();
+      onTestFinished(() => abortHttp.restore());
+
+      const ctx = createMockContext({
+        errors: noaaMarineGetMonthlyMeans.errors,
+        signal: caller.signal,
+      });
+      const run = noaaMarineGetMonthlyMeans.handler(
+        noaaMarineGetMonthlyMeans.input.parse({ station_id: '9447130', ...MARCH }),
+        ctx,
+      );
+      await vi.waitFor(() => expect(stationRequests).toHaveLength(1));
+      const reason = new DOMException('Client cancelled', 'AbortError');
+      caller.abort(reason);
+      await expect(run).rejects.toBe(reason);
+      expect(stationRequests[0]?.signal.aborted).toBe(true);
     });
   });
 });

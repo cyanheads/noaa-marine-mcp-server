@@ -21,6 +21,7 @@ import {
   validateCoopsDateRange,
 } from '@/services/coops/date-range.js';
 import { pageDisclosure, pageNotice, pageRows } from '@/services/coops/row-page.js';
+import { extractDatumEpoch } from '@/services/coops/station-disclaimers.js';
 import type { CoopsMonthlyMeanRow } from '@/services/coops/types.js';
 
 /** The span CO-OPS names as its `monthly_mean` ceiling, enforced before the call. */
@@ -123,10 +124,14 @@ const TREND_FAILED_NOTICE =
   "NOAA's sea-level trend list could not be read in full, so noaa_trend is omitted; the months are unaffected. Calling again retries the trend read.";
 const TREND_THROTTLED_NOTICE =
   "CO-OPS answered the read of NOAA's sea-level trend list with HTTP 403, which it returns while it throttles a burst of requests from one address, so noaa_trend is omitted; the months are unaffected. Wait a couple of minutes before calling again for the trend.";
+const STATION_METADATA_FAILED_NOTICE =
+  'The station metadata read failed, so station_disclaimers and datum_epoch are omitted; the months are unaffected. Calling again retries the metadata read.';
+const STATION_METADATA_THROTTLED_NOTICE =
+  'CO-OPS answered the station metadata read with HTTP 403, which it returns while it throttles a burst of requests from one address, so station_disclaimers and datum_epoch are omitted; the months are unaffected. Wait a couple of minutes before calling again for the station metadata.';
 
 export const noaaMarineGetMonthlyMeans = tool('noaa_marine_get_monthly_means', {
   title: 'Get Monthly Means',
-  description: `Verified monthly means for a CO-OPS water-level station, one row per station-month: the month's highest and lowest water, its tidal datums (MHHW, MHW, MSL, MTL, MLW, MLLW, DTL), tidal ranges (GT, MN, DHQ, DLQ), and lunitidal intervals (HWI, LWI) — the record a sea-level or tidal-range trend over years to decades is read from. Each successful call also carries noaa_trend, NOAA's own published linear sea-level trend for the station: trend ± trend_error in trend_units, fitted to the span start_date to end_date of the whole record rather than the requested window, with prior_segment for the part before an event such as an earthquake where NOAA split the record. It is requested in the requested unit system, and trend_units names the units NOAA answered in, which are not always those. It is omitted, with a notice saying why, when NOAA publishes no trend for the station or its trend list cannot be read. Heights are relative to the requested datum in the requested units. A value CO-OPS publishes no figure for is omitted rather than reported as zero; a Great Lakes station carries only highest, msl, and lowest. A range may span up to 73,000 days, checked before the call, and CO-OPS verifies this product monthly, for the prior month, so a window ending on or after the first day of the prior month can fail with verified_data_lag. Each call returns up to limit months from offset; a range of at most limit months returns whole, and a longer one reports rows_matched, rows_returned, and next_offset, the offset that reaches the rest — raise limit to read a decades-long record in one call. Use noaa_marine_find_stations with types=["water_level"] first to resolve a station name or location to a station ID.`,
+  description: `Verified monthly means for a CO-OPS water-level station, one row per station-month: the month's highest and lowest water, its tidal datums (MHHW, MHW, MSL, MTL, MLW, MLLW, DTL), tidal ranges (GT, MN, DHQ, DLQ), and lunitidal intervals (HWI, LWI) — the record a sea-level or tidal-range trend over years to decades is read from. Each successful call also carries noaa_trend, NOAA's own published linear sea-level trend for the station: trend ± trend_error in trend_units, fitted to the span start_date to end_date of the whole record rather than the requested window, with prior_segment for the part before an event such as an earthquake where NOAA split the record. It is requested in the requested unit system, and trend_units names the units NOAA answered in, which are not always those. It is omitted, with a notice saying why, when NOAA publishes no trend for the station or its trend list cannot be read. A best-effort station metadata read also attaches datum_epoch for tidal datums (MLLW, MLW, MSL, MTL, MHW, MHHW) when published and any station_disclaimers CO-OPS attaches to the gauge; if that read fails, both are omitted with a notice while the months remain intact. Heights are relative to the requested datum in the requested units. A value CO-OPS publishes no figure for is omitted rather than reported as zero; a Great Lakes station carries only highest, msl, and lowest. A range may span up to 73,000 days, checked before the call, and CO-OPS verifies this product monthly, for the prior month, so a window ending on or after the first day of the prior month can fail with verified_data_lag. Each call returns up to limit months from offset; a range of at most limit months returns whole, and a longer one reports rows_matched, rows_returned, and next_offset, the offset that reaches the rest — raise limit to read a decades-long record in one call. For annual high-tide flooding day counts, meteorological-year outlooks, and decadal sea-level-rise flood projections, use noaa_marine_get_flood_days. Use noaa_marine_find_stations with types=["water_level"] first to resolve a station name or location to a station ID.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -173,6 +178,12 @@ export const noaaMarineGetMonthlyMeans = tool('noaa_marine_get_monthly_means', {
     datum: z
       .string()
       .describe('Datum the heights are referenced to — echoed for correct interpretation.'),
+    datum_epoch: z
+      .string()
+      .optional()
+      .describe(
+        'Tidal datum epoch (e.g. "1983-2001" or "2012-2016") from CO-OPS station metadata. Present only for the six tidal datums (MLLW, MLW, MSL, MTL, MHW, MHHW) when published and non-empty; omitted for non-tidal datums (NAVD, STND, IGLD, LWD, CRD), when absent, or when the station metadata read fails.',
+      ),
     units: z.string().describe('Height units: "english" (feet) or "metric" (meters).'),
     begin_date: z.string().describe('Start of the requested range as sent to CO-OPS, YYYYMMDD.'),
     end_date: z.string().describe('End of the requested range as sent to CO-OPS, YYYYMMDD.'),
@@ -229,7 +240,13 @@ export const noaaMarineGetMonthlyMeans = tool('noaa_marine_get_monthly_means', {
       })
       .optional()
       .describe(
-        "NOAA's published relative sea-level trend for the station, fitted by NOAA to the station's whole record and the same whatever window was requested, requested in the requested unit system and labeled by trend_units. Omitted when NOAA publishes no trend for the station or its trend list could not be read — the notice says which.",
+        "NOAA's published relative sea-level trend for the station, fitted by NOAA to the station's whole record and the same whatever window was requested, requested in the requested unit system and labeled by trend_units. Omitted when NOAA publishes no trend for the station or its trend list could not be read — the notice says which. For annual high-tide flooding counts, outlooks, and decadal sea-level-rise flood projections, use noaa_marine_get_flood_days.",
+      ),
+    station_disclaimers: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Operational cautions and notes CO-OPS attaches to this station, normalized to plain text with links rendered as "label (URL)". Omitted when the station has no disclaimers or when the station metadata read fails.',
       ),
   }),
 
@@ -238,7 +255,7 @@ export const noaaMarineGetMonthlyMeans = tool('noaa_marine_get_monthly_means', {
       .string()
       .optional()
       .describe(
-        'That limit was clamped to its cap, where a recent monthly series ends short of the requested range, what this page covers, and why noaa_trend is absent when it is — whichever apply, composed into one string.',
+        'That limit was clamped to its cap, where a recent monthly series ends short of the requested range, what this page covers, why noaa_trend is absent when it is, and why station_disclaimers and datum_epoch are absent when the station metadata read fails — whichever apply, composed into one string.',
       ),
     truncated: z
       .boolean()
@@ -487,11 +504,25 @@ export const noaaMarineGetMonthlyMeans = tool('noaa_marine_get_monthly_means', {
 
     if (!lastMonth) throw noMonths((await retirementNote('retirement')).note);
 
-    // Read only once the months stand. Best-effort: a trend that cannot be read never fails them.
-    const trend = await svc.getSeaLevelTrend(input.station_id, input.units, ctx);
+    // Read only once the months stand, in parallel so cold-cache side reads do not stack serially.
+    // Best-effort: neither read can fail the months, and failed monthly_mean calls spend zero
+    // metadata or trend requests.
+    const [trend, stationRead] = await Promise.all([
+      svc.getSeaLevelTrend(input.station_id, input.units, ctx),
+      svc.readStationRecord(input.station_id, ctx),
+    ]);
+    const datumEpoch =
+      stationRead.kind === 'read'
+        ? extractDatumEpoch(stationRead.data.datumEpoch, input.datum)
+        : undefined;
+    const stationDisclaimers =
+      stationRead.kind === 'read' && stationRead.data.disclaimers.length > 0
+        ? [...stationRead.data.disclaimers]
+        : undefined;
 
-    // notice is last-wins, so the clamp, page, and trend sentences are composed once, clamp first
-    // — a clamped request whose months all fit under the cap returns whole and still says so.
+    // notice is last-wins, so the clamp, page, trend, and metadata sentences are composed once,
+    // clamp first — a clamped request whose months all fit under the cap returns whole and still
+    // says so.
     const limit = clampLimit('noaa_marine_get_monthly_means', input.limit, ctx);
     const page = pageRows(months, { offset: input.offset, limit: limit.applied });
     const notices: string[] = [];
@@ -513,6 +544,11 @@ export const noaaMarineGetMonthlyMeans = tool('noaa_marine_get_monthly_means', {
     } else if (trend.kind === 'failed') {
       notices.push(trend.throttled ? TREND_THROTTLED_NOTICE : TREND_FAILED_NOTICE);
     }
+    if (stationRead.kind === 'failed') {
+      notices.push(
+        stationRead.throttled ? STATION_METADATA_THROTTLED_NOTICE : STATION_METADATA_FAILED_NOTICE,
+      );
+    }
     if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 
     ctx.log.info('Monthly means fetched', {
@@ -525,11 +561,13 @@ export const noaaMarineGetMonthlyMeans = tool('noaa_marine_get_monthly_means', {
       station_id: input.station_id,
       station_name: fetched.stationName,
       datum: input.datum,
+      ...(datumEpoch ? { datum_epoch: datumEpoch } : {}),
       units: input.units,
       begin_date: range.beginDate,
       end_date: range.endDate,
       months: page.rows,
       ...(trend.kind === 'trend' ? { noaa_trend: trend.trend } : {}),
+      ...(stationDisclaimers ? { station_disclaimers: stationDisclaimers } : {}),
     };
   },
 
@@ -539,6 +577,9 @@ export const noaaMarineGetMonthlyMeans = tool('noaa_marine_get_monthly_means', {
       `## Monthly Means — ${escapeMarkdownInline(result.station_name)} (${escapeMarkdownInline(result.station_id)})`,
       `**Datum:** ${result.datum} · **Units:** ${result.units} · **Range:** ${result.begin_date}–${result.end_date}`,
     ];
+    if (result.datum_epoch) {
+      lines.push(`**Datum epoch:** ${escapeMarkdownInline(result.datum_epoch)}`);
+    }
     const trend = result.noaa_trend;
     if (trend) {
       lines.push(`**NOAA sea-level trend:** ${trendSegmentText(trend, trend.trend_units)}`);
@@ -549,6 +590,12 @@ export const noaaMarineGetMonthlyMeans = tool('noaa_marine_get_monthly_means', {
       }
       if (trend.annotation) {
         lines.push(`**Trend annotation:** ${escapeMarkdownInline(trend.annotation)}`);
+      }
+    }
+    if (result.station_disclaimers && result.station_disclaimers.length > 0) {
+      lines.push('**Station disclaimers:**');
+      for (const disclaimer of result.station_disclaimers) {
+        lines.push(`- ${escapeMarkdownInline(disclaimer)}`);
       }
     }
     lines.push('', `**Months** (${result.months.length} records):`);

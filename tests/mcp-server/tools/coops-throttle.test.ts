@@ -11,6 +11,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { noaaMarineFindStations } from '@/mcp-server/tools/definitions/noaa-marine-find-stations.tool.js';
 import { noaaMarineGetCurrents } from '@/mcp-server/tools/definitions/noaa-marine-get-currents.tool.js';
+import { noaaMarineGetFloodDays } from '@/mcp-server/tools/definitions/noaa-marine-get-flood-days.tool.js';
 import { noaaMarineGetMonthlyMeans } from '@/mcp-server/tools/definitions/noaa-marine-get-monthly-means.tool.js';
 import { noaaMarineGetTidePredictions } from '@/mcp-server/tools/definitions/noaa-marine-get-tide-predictions.tool.js';
 import { noaaMarineGetWaterLevel } from '@/mcp-server/tools/definitions/noaa-marine-get-water-level.tool.js';
@@ -94,14 +95,19 @@ afterEach(() => {
 describe('noaa_marine_get_water_level under a CO-OPS throttle', () => {
   const INPUT = { station_id: '9447130', begin_date: '20260916', end_date: '20260916' };
 
-  it('reports upstream_throttled, costing one request per series', async () => {
+  it('reports upstream_throttled, costing one request per series and zero side reads', async () => {
     const upstream = fake(THROTTLED);
-    const result = await runToolContract(noaaMarineGetWaterLevel, INPUT);
+    const result = await runToolContract(noaaMarineGetWaterLevel, {
+      ...INPUT,
+      include_records: true,
+    });
 
     expectThrottled(result, declaredRecovery(noaaMarineGetWaterLevel));
     const products = callsTo(upstream, 'data').map((u) => u.searchParams.get('product'));
     expect(products.sort()).toEqual(['predictions', 'water_level']);
     expect(callsTo(upstream, 'catalog')).toHaveLength(0);
+    expect(callsTo(upstream, 'station')).toHaveLength(0);
+    expect(callsTo(upstream, 'topten')).toHaveLength(0);
   });
 
   it('is the throttle even when the 403 body carries a CO-OPS datum phrase', async () => {
@@ -163,6 +169,30 @@ describe('noaa_marine_get_water_level under a CO-OPS throttle', () => {
     expect(structured.notice).toContain('Retry to obtain the comparison series');
     expect(textOf(result)).toContain('Retry to obtain the comparison series');
   });
+
+  it('says the block is temporary when only the top-ten records fetch is throttled', async () => {
+    const upstream = fake((endpoint, url) =>
+      endpoint === 'topten' ? THROTTLED(endpoint, url) : healthyCoops(endpoint, url),
+    );
+    const result = await runToolContract(noaaMarineGetWaterLevel, {
+      ...INPUT,
+      include_records: true,
+    });
+    const structured = result.structuredContent as {
+      highest_water_levels?: unknown;
+      notice?: string;
+      observations: unknown[];
+    };
+
+    expect(result.isError).toBeFalsy();
+    expect(structured.observations).toHaveLength(2);
+    expect(structured).not.toHaveProperty('highest_water_levels');
+    for (const surface of [structured.notice ?? '', textOf(result)]) {
+      expect(surface).toContain('highest-water-levels read');
+      expect(surface).toContain('couple of minutes');
+    }
+    expect(callsTo(upstream, 'topten')).toHaveLength(1);
+  });
 });
 
 describe('noaa_marine_get_tide_predictions under a CO-OPS throttle', () => {
@@ -192,6 +222,8 @@ describe('noaa_marine_get_monthly_means under a CO-OPS throttle', () => {
     expectThrottled(result, declaredRecovery(noaaMarineGetMonthlyMeans));
     expect(callsTo(upstream, 'data')).toHaveLength(1);
     expect(callsTo(upstream, 'catalog')).toHaveLength(0);
+    expect(callsTo(upstream, 'station')).toHaveLength(0);
+    expect(callsTo(upstream, 'trends')).toHaveLength(0);
   });
 
   it('is the throttle even when the 403 body carries a CO-OPS datum phrase', async () => {
@@ -212,6 +244,55 @@ describe('noaa_marine_get_monthly_means under a CO-OPS throttle', () => {
   });
 });
 
+describe('noaa_marine_get_flood_days under a CO-OPS throttle', () => {
+  const INPUT = { station_id: '9447130', begin_year: 2022, end_year: 2022 };
+
+  it('reports upstream_throttled on primary 403 after one annual request and zero optional/catalog reads', async () => {
+    const upstream = fake(THROTTLED);
+    const result = await runToolContract(noaaMarineGetFloodDays, {
+      ...INPUT,
+      include_projections: true,
+    });
+
+    expectThrottled(result, declaredRecovery(noaaMarineGetFloodDays));
+    expect(callsTo(upstream, 'htf_annual')).toHaveLength(1);
+    expect(callsTo(upstream, 'htf_outlook')).toHaveLength(0);
+    expect(callsTo(upstream, 'htf_projections')).toHaveLength(0);
+    expect(callsTo(upstream, 'catalog')).toHaveLength(0);
+  });
+
+  it('keeps years[] and surfaces wait wording on both surfaces when only outlook or projections is throttled', async () => {
+    const upstream = fake((endpoint, url) =>
+      endpoint === 'htf_outlook' || endpoint === 'htf_projections'
+        ? THROTTLED(endpoint, url)
+        : healthyCoops(endpoint, url),
+    );
+    const result = await runToolContract(noaaMarineGetFloodDays, {
+      ...INPUT,
+      include_projections: true,
+    });
+    const structured = result.structuredContent as {
+      notice?: string;
+      outlook?: unknown;
+      projections?: unknown;
+      years: unknown[];
+    };
+
+    expect(result.isError).toBeFalsy();
+    expect(structured.years).toHaveLength(1);
+    expect(structured).not.toHaveProperty('outlook');
+    expect(structured).not.toHaveProperty('projections');
+    for (const surface of [structured.notice ?? '', textOf(result)]) {
+      expect(surface).toContain('outlook read');
+      expect(surface).toContain('projections read');
+      expect(surface).toContain('couple of minutes');
+    }
+    expect(callsTo(upstream, 'htf_annual')).toHaveLength(1);
+    expect(callsTo(upstream, 'htf_outlook')).toHaveLength(1);
+    expect(callsTo(upstream, 'htf_projections')).toHaveLength(1);
+  });
+});
+
 describe('noaa_marine_get_currents under a CO-OPS throttle', () => {
   it('reports upstream_throttled after one catalog and one data request', async () => {
     const upstream = fake(THROTTLED);
@@ -224,6 +305,21 @@ describe('noaa_marine_get_currents under a CO-OPS throttle', () => {
     expectThrottled(result, declaredRecovery(noaaMarineGetCurrents));
     expect(callsTo(upstream, 'catalog')).toHaveLength(1);
     expect(callsTo(upstream, 'data')).toHaveLength(1);
+  });
+
+  it('reports upstream_throttled on series="observed" after one data request and zero side reads', async () => {
+    const upstream = fake(THROTTLED);
+    const result = await runToolContract(noaaMarineGetCurrents, {
+      station_id: 'cb0102',
+      begin_date: '20261226',
+      end_date: '20261226',
+      series: 'observed',
+    });
+
+    expectThrottled(result, declaredRecovery(noaaMarineGetCurrents));
+    expect(callsTo(upstream, 'data')).toHaveLength(1);
+    expect(callsTo(upstream, 'station')).toHaveLength(0);
+    expect(callsTo(upstream, 'catalog')).toHaveLength(0);
   });
 });
 
@@ -242,8 +338,8 @@ describe('noaa_marine_find_stations under a CO-OPS throttle', () => {
     expect(hint).toContain('couple of minutes');
     expect(hint).not.toContain('a few moments');
     expect(textOf(result)).toContain(`Recovery: ${hint}`);
-    // One request per catalog: tide predictions, current predictions, water levels.
-    expect(callsTo(upstream, 'catalog')).toHaveLength(3);
+    // One request per catalog: tide predictions, current predictions, water levels, observed currents.
+    expect(callsTo(upstream, 'catalog')).toHaveLength(4);
   });
 
   it('names the wait when a CO-OPS-only search is throttled', async () => {
@@ -363,9 +459,18 @@ describe('CO-OPS 400 handling is unchanged by the throttle mapping', () => {
       'monthly means',
       () => runToolContract(noaaMarineGetMonthlyMeans, { station_id: '9447130', ...DATES }),
     ],
+    [
+      'flood days',
+      () =>
+        runToolContract(noaaMarineGetFloodDays, {
+          station_id: '9447130',
+          begin_year: 2022,
+          end_year: 2022,
+        }),
+    ],
   ])('keeps station_not_found for an unclassifiable 400 on %s', async (_name, run) => {
     fake((endpoint, url) =>
-      endpoint === 'data'
+      endpoint === 'data' || endpoint === 'htf_annual'
         ? new Response('<<not json>>', { status: 400 })
         : healthyCoops(endpoint, url),
     );

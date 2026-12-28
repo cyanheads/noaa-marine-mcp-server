@@ -5,6 +5,7 @@
  * @module tests/services/coops/coops-service.test
  */
 
+import { readFileSync } from 'node:fs';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createFetchMock, createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -675,6 +676,9 @@ describe('CoopsService.lookupGauge', () => {
     );
     expect(callsTo(http, 'details').map((url) => url.pathname)).toEqual([
       '/mdapi/prod/webapi/stations/1611347/details.json',
+    ]);
+    expect(callsTo(http, 'details').map((url) => url.searchParams.get('application'))).toEqual([
+      'test',
     ]);
   });
 
@@ -1536,5 +1540,1186 @@ describe('CoopsService.getSeaLevelTrend', () => {
     await vi.waitFor(() => expect(held.requests).toHaveLength(2));
     held.release(Response.json(TRENDS_ENGLISH));
     await expect(fresh).resolves.toEqual({ kind: 'trend', trend: SEATTLE_ENGLISH });
+  });
+});
+
+describe('CoopsService.readStationObservedDst and flood observedst (#71)', () => {
+  const loadFixture = (name: string) =>
+    JSON.parse(
+      readFileSync(new URL(`../../fixtures/coops/${name}`, import.meta.url), 'utf8'),
+    ) as Record<string, unknown>;
+
+  const SEATTLE_RECORD = loadFixture('mdapi-station-9447130.json');
+  const PUG1515_RECORD = loadFixture('mdapi-station-pug1515.json');
+  const TWC1165_RECORD = loadFixture('mdapi-station-twc1165.json');
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setup();
+  });
+
+  it('parses observedst from readStationRecord and defaults missing observedst to null', async () => {
+    const http = installCoopsFake((_endpoint, url) => {
+      if (url.pathname.endsWith('/9447130.json')) return Response.json(SEATTLE_RECORD);
+      if (url.pathname.endsWith('/1612340.json')) {
+        const copy = structuredClone(SEATTLE_RECORD) as { stations: Record<string, unknown>[] };
+        copy.stations[0]!.id = '1612340';
+        copy.stations[0]!.observedst = false;
+        return Response.json(copy);
+      }
+      const sparse = structuredClone(SEATTLE_RECORD) as { stations: Record<string, unknown>[] };
+      sparse.stations[0]!.id = '8665530';
+      delete sparse.stations[0]!.observedst;
+      return Response.json(sparse);
+    });
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const seattle = await svc.readStationRecord('9447130', createMockContext());
+    expect(seattle).toMatchObject({ kind: 'read', data: { observedst: true } });
+
+    const honolulu = await svc.readStationRecord('1612340', createMockContext());
+    expect(honolulu).toMatchObject({ kind: 'read', data: { observedst: false } });
+
+    const sparse = await svc.readStationRecord('8665530', createMockContext());
+    expect(sparse).toMatchObject({ kind: 'read', data: { observedst: null } });
+
+    // readStationObservedDst reuses stationRecordCache at zero extra requests (including cached observedst: null)
+    expect(await svc.readStationObservedDst('9447130', createMockContext())).toBe(true);
+    expect(await svc.readStationObservedDst('1612340', createMockContext())).toBe(false);
+    expect(await svc.readStationObservedDst('8665530', createMockContext())).toBeNull();
+    expect(callsTo(http, 'station')).toHaveLength(3);
+  });
+
+  it('reuses cached currentMeterCache entries with observedst: null at zero extra bare station requests', async () => {
+    const http = installCoopsFake((_endpoint, url) => {
+      if (url.pathname.toUpperCase().endsWith('/CB0102.JSON')) {
+        return Response.json({
+          stations: [
+            {
+              id: 'cb0102',
+              name: 'Cape Henry LB 2CH',
+              project_type: 'PORTS',
+              deployed: '2025-01-27 15:00:00',
+              retrieved: '',
+              deployments: { count: 1, deployments: [] },
+              bins: { units: 'meters', real_time_bin: 4, bins: [{ num: 4, depth: 6.52 }] },
+            },
+          ],
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const read = await svc.readCurrentMeterMetadata('cb0102', createMockContext());
+    expect(read).toMatchObject({ kind: 'read', data: { observedst: null } });
+    expect(callsTo(http, 'station')).toHaveLength(1);
+
+    expect(await svc.readStationObservedDst('cb0102', createMockContext())).toBeNull();
+    expect(callsTo(http, 'station')).toHaveLength(1);
+  });
+
+  it('reads bare stations/{id}.json for current/tide stations, caches boolean and omitted-field null for 6 hours, and handles case insensitively', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const start = new Date('2026-12-28T00:00:00Z').getTime();
+    vi.setSystemTime(start);
+
+    const http = installCoopsFake((_endpoint, url) => {
+      if (url.pathname.toUpperCase().endsWith('/PUG1515.JSON'))
+        return Response.json(PUG1515_RECORD);
+      if (url.pathname.toUpperCase().endsWith('/TWC1165.JSON'))
+        return Response.json(TWC1165_RECORD);
+      return new Response('not found', { status: 404 });
+    });
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    expect(await svc.readStationObservedDst('pug1515', createMockContext())).toBe(true);
+    expect(await svc.readStationObservedDst('PUG1515', createMockContext())).toBe(true);
+    expect(callsTo(http, 'station')).toHaveLength(1);
+    expect(callsTo(http, 'station')[0]!.searchParams.has('expand')).toBe(false);
+    expect(callsTo(http, 'station')[0]!.searchParams.get('application')).toBe('test');
+
+    // Valid station record omitting observedst caches null so a second lookup sends 0 requests
+    expect(await svc.readStationObservedDst('TWC1165', createMockContext())).toBeNull();
+    expect(await svc.readStationObservedDst('TWC1165', createMockContext())).toBeNull();
+    expect(callsTo(http, 'station')).toHaveLength(2);
+
+    // Still cached just before 6 hours; re-fetched at 6 hours
+    vi.setSystemTime(start + 6 * 60 * 60 * 1000 - 1);
+    expect(await svc.readStationObservedDst('PUG1515', createMockContext())).toBe(true);
+    expect(callsTo(http, 'station')).toHaveLength(2);
+
+    vi.setSystemTime(start + 6 * 60 * 60 * 1000);
+    expect(await svc.readStationObservedDst('PUG1515', createMockContext())).toBe(true);
+    expect(callsTo(http, 'station')).toHaveLength(3);
+  });
+
+  it('reuses cached waterlevels and historicwl catalogs at zero extra requests', async () => {
+    const http = installCoopsFake((endpoint, url) => {
+      if (endpoint === 'catalog') {
+        const type = url.searchParams.get('type');
+        return Response.json({
+          stations:
+            type === 'waterlevels'
+              ? [{ id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, observedst: true }]
+              : [{ id: '1611347', name: 'Port Allen', lat: 21.9, lng: -159.6, observedst: false }],
+        });
+      }
+      throw new Error(`Unexpected ${endpoint} request: ${url}`);
+    });
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    await svc.getStations('waterlevels', createMockContext());
+    await svc.getStations('historicwl', createMockContext());
+
+    expect(await svc.readStationObservedDst('9447130', createMockContext())).toBe(true);
+    expect(await svc.readStationObservedDst('1611347', createMockContext())).toBe(false);
+    expect(callsTo(http, 'station')).toHaveLength(0);
+  });
+
+  it.each([
+    ['HTTP 503', () => new Response('down', { status: 503 })],
+    ['HTTP 403', () => new Response('forbidden', { status: 403 })],
+    ['HTML page', () => new Response('<!DOCTYPE html><html><body>down</body></html>')],
+    ['invalid JSON', () => new Response('<<bad>>')],
+    [
+      'mismatched station id',
+      () => Response.json({ stations: [{ id: 'OTHER', observedst: true }] }),
+    ],
+  ])(
+    'returns null on %s after one request and never caches the failure',
+    async (_label, respond) => {
+      const http = installCoopsFake(() => respond());
+      onTestFinished(() => http.restore());
+
+      const svc = getCoopsService();
+      expect(await svc.readStationObservedDst('PUG1515', createMockContext())).toBeNull();
+      expect(await svc.readStationObservedDst('PUG1515', createMockContext())).toBeNull();
+      expect(callsTo(http, 'station')).toHaveLength(2);
+    },
+  );
+
+  it('times out after 5 seconds without retrying and returns null', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    const requests: Request[] = [];
+    const http = createFetchMock([
+      {
+        match: (request) => coopsEndpoint(request.url) === 'station',
+        respond: (request) => {
+          requests.push(request);
+          return new Promise<Response>((_resolve, reject) => {
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      },
+    ]);
+    http.install();
+    onTestFinished(() => http.restore());
+
+    const pending = getCoopsService().readStationObservedDst('PUG1515', createMockContext());
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.signal.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).resolves.toBeNull();
+    expect(requests[0]?.signal.aborted).toBe(true);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('shares one load across concurrent callers, isolates one caller abort, and aborts upstream when all callers cancel', async () => {
+    const requests: Request[] = [];
+    let release!: (response: Response) => void;
+    const http = createFetchMock([
+      {
+        match: (request) => coopsEndpoint(request.url) === 'station',
+        respond: (request) => {
+          requests.push(request);
+          return new Promise<Response>((resolve, reject) => {
+            release = resolve;
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      },
+    ]);
+    http.install();
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const leaving = new AbortController();
+    const p1 = svc.readStationObservedDst('PUG1515', createMockContext({ signal: leaving.signal }));
+    const p2 = svc.readStationObservedDst('PUG1515', createMockContext());
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+
+    const abortReason = new DOMException('Caller cancelled', 'AbortError');
+    leaving.abort(abortReason);
+    await expect(p1).rejects.toBe(abortReason);
+    // Underlying load continues for the remaining waiter
+    expect(requests[0]?.signal.aborted).toBe(false);
+
+    release(Response.json(PUG1515_RECORD));
+    await expect(p2).resolves.toBe(true);
+    expect(requests).toHaveLength(1);
+
+    // Pre-aborted caller rejects immediately even when cached
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort(abortReason);
+    await expect(
+      svc.readStationObservedDst('PUG1515', createMockContext({ signal: alreadyAborted.signal })),
+    ).rejects.toBe(abortReason);
+
+    // Sole caller cancelling aborts the upstream load and does not cache failure
+    const solo = new AbortController();
+    const p3 = svc.readStationObservedDst('ACT4176', createMockContext({ signal: solo.signal }));
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    solo.abort(abortReason);
+    await expect(p3).rejects.toBe(abortReason);
+    expect(requests[1]?.signal.aborted).toBe(true);
+  });
+
+  it('URL-encodes applicationId on gaugeRemovalDate details.json requests', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    initCoopsService(null as any, null as any, { applicationId: 'my app/1.0' });
+    const http = installCoopsFake((endpoint) => {
+      if (endpoint === 'details') {
+        return Response.json({ id: '1611347', removed: '1995-05-17 23:00:00' });
+      }
+      return Response.json({ stations: [] });
+    });
+    onTestFinished(() => http.restore());
+
+    await getCoopsService().lookupGauge('1611347', createMockContext());
+    const detailsCalls = callsTo(http, 'details');
+    expect(detailsCalls).toHaveLength(1);
+    expect(detailsCalls[0]!.searchParams.get('application')).toBe('my app/1.0');
+  });
+});
+
+describe('CoopsService.readStationRecord (#76)', () => {
+  const loadFixture = (name: string) =>
+    JSON.parse(
+      readFileSync(new URL(`../../fixtures/coops/${name}`, import.meta.url), 'utf8'),
+    ) as Record<string, unknown>;
+
+  const NIAGARA = loadFixture('mdapi-station-9063007.json');
+  const ST_HELENS = loadFixture('mdapi-station-9439201.json');
+  const GRAND_ISLE = loadFixture('mdapi-station-8761724.json');
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setup();
+  });
+
+  it('requests expand=floodlevels,datums,disclaimers without notices, parses epoch and station disclaimers only', async () => {
+    const http = installCoopsFake((_endpoint, url) => {
+      if (url.pathname.endsWith('/9063007.json')) return Response.json(NIAGARA);
+      if (url.pathname.endsWith('/9439201.json')) return Response.json(ST_HELENS);
+      return Response.json(GRAND_ISLE);
+    });
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const niagara = await svc.readStationRecord('9063007', createMockContext());
+    expect(niagara).toMatchObject({
+      kind: 'read',
+      data: {
+        datumEpoch: null,
+        disclaimers: [
+          'Water Level data from this station not to be used for navigation. For more information please contact CO-OPS User Services (mailto:tide.predictions@noaa.gov).',
+        ],
+        greatLakes: true,
+        observedst: true,
+      },
+    });
+
+    // 9439201 carries the same disclaimer in stations[0].disclaimers and datums.disclaimers —
+    // only stations[0].disclaimers.disclaimers[] is read, so it appears once.
+    const stHelens = await svc.readStationRecord('9439201', createMockContext());
+    expect(stHelens.kind).toBe('read');
+    if (stHelens.kind === 'read') {
+      expect(stHelens.data.datumEpoch).toBe('1983-2001');
+      expect(stHelens.data.disclaimers).toHaveLength(1);
+      expect(stHelens.data.disclaimers[0]).toContain(
+        'Columbia River Datum (CRD) (https://tidesandcurrents.noaa.gov/crd.html)',
+      );
+    }
+
+    const grandIsle = await svc.readStationRecord('8761724', createMockContext());
+    expect(grandIsle).toMatchObject({
+      kind: 'read',
+      data: { datumEpoch: '2012-2016', disclaimers: [] },
+    });
+
+    const stationCalls = callsTo(http, 'station');
+    expect(stationCalls).toHaveLength(3);
+    expect(stationCalls[0]!.searchParams.get('expand')).toBe('floodlevels,datums,disclaimers');
+    expect(stationCalls[0]!.searchParams.get('units')).toBe('metric');
+    expect(stationCalls[0]!.searchParams.get('application')).toBe('test');
+  });
+
+  it('shares concurrent in-flight loads, isolates one caller abort, and aborts upstream when all callers cancel', async () => {
+    const requests: Request[] = [];
+    let release!: (response: Response) => void;
+    const http = createFetchMock([
+      {
+        match: (request) => coopsEndpoint(request.url) === 'station',
+        respond: (request) => {
+          requests.push(request);
+          return new Promise<Response>((resolve, reject) => {
+            release = resolve;
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      },
+    ]);
+    http.install();
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const leaving = new AbortController();
+    const p1 = svc.readStationRecord('9439201', createMockContext({ signal: leaving.signal }));
+    const p2 = svc.readStationRecord('9439201', createMockContext());
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+
+    const abortReason = new DOMException('Caller cancelled', 'AbortError');
+    leaving.abort(abortReason);
+    await expect(p1).rejects.toBe(abortReason);
+    expect(requests[0]?.signal.aborted).toBe(false);
+
+    release(Response.json(ST_HELENS));
+    const joined = await p2;
+    expect(joined.kind).toBe('read');
+    expect(requests).toHaveLength(1);
+
+    const solo = new AbortController();
+    const p3 = svc.readStationRecord('8761724', createMockContext({ signal: solo.signal }));
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    solo.abort(abortReason);
+    await expect(p3).rejects.toBe(abortReason);
+    expect(requests[1]?.signal.aborted).toBe(true);
+  });
+});
+
+describe('CoopsService.readTopTenWaterLevels (#77)', () => {
+  const readFixtureText = (name: string) =>
+    readFileSync(new URL(`../../fixtures/coops/${name}`, import.meta.url), 'utf8');
+
+  const GRAND_ISLE = readFixtureText('topten-8761724-metric-MLLW.json');
+  const SEATTLE_MLLW = readFixtureText('topten-9447130-english-MLLW.json');
+  const SEATTLE_NAVD = readFixtureText('topten-9447130-english-NAVD.json');
+  const BUFFALO_MLLW = readFixtureText('topten-9063020-english-MLLW.json');
+  const ST_HELENS_CRD = readFixtureText('topten-9439201-english-CRD.json');
+  const LONG_BEACH_EMPTY = readFixtureText('topten-9410678-english-MLLW.json');
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setup();
+  });
+
+  it('fetches dpapi product.json with expected query params and caches per (station_id, datum, units) for 6 hours', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const start = new Date('2026-12-28T00:00:00Z').getTime();
+    vi.setSystemTime(start);
+
+    const http = installCoopsFake((endpoint, url) => {
+      if (endpoint !== 'topten') throw new Error(`Unexpected ${endpoint}: ${url}`);
+      const station = url.searchParams.get('station');
+      const datum = url.searchParams.get('datum');
+      if (station === '8761724') return new Response(GRAND_ISLE);
+      if (station === '9447130' && datum === 'NAVD') return new Response(SEATTLE_NAVD);
+      return new Response(SEATTLE_MLLW);
+    });
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const first = await svc.readTopTenWaterLevels('8761724', 'MLLW', 'metric', createMockContext());
+    expect(first.kind).toBe('ok');
+    if (first.kind === 'ok') {
+      expect(first.entries[0]).toEqual({
+        date: '1965-09-09',
+        time: '00:00',
+        value: 1.874,
+        event: 'Hurricane Betsy',
+        source: 'Inferred Water Level',
+      });
+    }
+
+    // Same key hits cache
+    await svc.readTopTenWaterLevels('8761724', 'MLLW', 'metric', createMockContext());
+    expect(callsTo(http, 'topten')).toHaveLength(1);
+    const firstUrl = callsTo(http, 'topten')[0]!;
+    expect(Object.fromEntries(firstUrl.searchParams)).toEqual({
+      name: 'toptenwaterlevels',
+      station: '8761724',
+      units: 'metric',
+      datum: 'MLLW',
+      application: 'test',
+    });
+
+    // Different station or datum gets its own cache key
+    const seattleMllw = await svc.readTopTenWaterLevels(
+      '9447130',
+      'MLLW',
+      'english',
+      createMockContext(),
+    );
+    const seattleNavd = await svc.readTopTenWaterLevels(
+      '9447130',
+      'NAVD',
+      'english',
+      createMockContext(),
+    );
+    expect(seattleMllw.kind === 'ok' && seattleMllw.entries[0]?.value).toBe(15.12);
+    expect(seattleNavd.kind === 'ok' && seattleNavd.entries[0]?.value).toBe(12.77);
+    expect(callsTo(http, 'topten')).toHaveLength(3);
+
+    // Expires after 6 hours
+    vi.setSystemTime(start + 6 * 60 * 60 * 1000 - 1);
+    await svc.readTopTenWaterLevels('8761724', 'MLLW', 'metric', createMockContext());
+    expect(callsTo(http, 'topten')).toHaveLength(3);
+
+    vi.setSystemTime(start + 6 * 60 * 60 * 1000);
+    await svc.readTopTenWaterLevels('8761724', 'MLLW', 'metric', createMockContext());
+    expect(callsTo(http, 'topten')).toHaveLength(4);
+  });
+
+  it('caches deterministic unsupported_datum, empty, and mismatch outcomes per key', async () => {
+    const http = installCoopsFake((_endpoint, url) => {
+      const station = url.searchParams.get('station');
+      if (station === '9439201') return new Response(ST_HELENS_CRD);
+      if (station === '9410678') return new Response(LONG_BEACH_EMPTY);
+      return new Response(BUFFALO_MLLW);
+    });
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    expect(
+      await svc.readTopTenWaterLevels('9439201', 'CRD', 'english', createMockContext()),
+    ).toEqual({ kind: 'unsupported_datum' });
+    expect(
+      await svc.readTopTenWaterLevels('9439201', 'CRD', 'english', createMockContext()),
+    ).toEqual({ kind: 'unsupported_datum' });
+
+    expect(
+      await svc.readTopTenWaterLevels('9410678', 'MLLW', 'english', createMockContext()),
+    ).toEqual({ kind: 'empty' });
+    expect(
+      await svc.readTopTenWaterLevels('9410678', 'MLLW', 'english', createMockContext()),
+    ).toEqual({ kind: 'empty' });
+
+    expect(
+      await svc.readTopTenWaterLevels('9063020', 'MLLW', 'english', createMockContext()),
+    ).toEqual({ kind: 'mismatch', field: 'datum', expected: 'MLLW', received: 'IGLD' });
+    expect(
+      await svc.readTopTenWaterLevels('9063020', 'MLLW', 'english', createMockContext()),
+    ).toEqual({ kind: 'mismatch', field: 'datum', expected: 'MLLW', received: 'IGLD' });
+
+    expect(callsTo(http, 'topten')).toHaveLength(3);
+  });
+
+  it.each([
+    ['HTTP 503', () => new Response('down', { status: 503 }), false],
+    ['HTTP 403', () => new Response('{"message":"Forbidden"}', { status: 403 }), true],
+    ['HTML page', () => new Response('<!DOCTYPE html><html><body>down</body></html>'), false],
+    ['invalid JSON', () => new Response('<<bad>>'), false],
+    ['malformed envelope', () => Response.json({ unexpected: true }), false],
+  ])(
+    'returns failed (throttled=%s) on %s without caching or retrying',
+    async (_label, respond, throttled) => {
+      const http = installCoopsFake(() => respond());
+      onTestFinished(() => http.restore());
+
+      const svc = getCoopsService();
+      expect(
+        await svc.readTopTenWaterLevels('9447130', 'MLLW', 'english', createMockContext()),
+      ).toEqual({ kind: 'failed', throttled });
+      expect(
+        await svc.readTopTenWaterLevels('9447130', 'MLLW', 'english', createMockContext()),
+      ).toEqual({ kind: 'failed', throttled });
+      expect(callsTo(http, 'topten')).toHaveLength(2);
+    },
+  );
+
+  it('times out after 5 seconds without retrying, shares concurrent loads, and isolates caller aborts', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    const requests: Request[] = [];
+    const http = createFetchMock([
+      {
+        match: (request) => coopsEndpoint(request.url) === 'topten',
+        respond: (request) => {
+          requests.push(request);
+          return new Promise<Response>((_resolve, reject) => {
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      },
+    ]);
+    http.install();
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const pending = svc.readTopTenWaterLevels('9447130', 'MLLW', 'english', createMockContext());
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(pending).resolves.toEqual({ kind: 'failed', throttled: false });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.signal.aborted).toBe(true);
+  });
+
+  it('shares concurrent in-flight loads and isolates single-caller cancellation', async () => {
+    const requests: Request[] = [];
+    let release!: (response: Response) => void;
+    const http = createFetchMock([
+      {
+        match: (request) => coopsEndpoint(request.url) === 'topten',
+        respond: (request) => {
+          requests.push(request);
+          return new Promise<Response>((resolve, reject) => {
+            release = resolve;
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      },
+    ]);
+    http.install();
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const leaving = new AbortController();
+    const p1 = svc.readTopTenWaterLevels(
+      '9447130',
+      'MLLW',
+      'english',
+      createMockContext({ signal: leaving.signal }),
+    );
+    const p2 = svc.readTopTenWaterLevels('9447130', 'MLLW', 'english', createMockContext());
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+
+    const abortReason = new DOMException('Caller cancelled', 'AbortError');
+    leaving.abort(abortReason);
+    await expect(p1).rejects.toBe(abortReason);
+    expect(requests[0]?.signal.aborted).toBe(false);
+
+    release(new Response(SEATTLE_MLLW));
+    const joined = await p2;
+    expect(joined.kind).toBe('ok');
+    expect(requests).toHaveLength(1);
+
+    const solo = new AbortController();
+    const p3 = svc.readTopTenWaterLevels(
+      '8761724',
+      'MLLW',
+      'metric',
+      createMockContext({ signal: solo.signal }),
+    );
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    solo.abort(abortReason);
+    await expect(p3).rejects.toBe(abortReason);
+    expect(requests[1]?.signal.aborted).toBe(true);
+  });
+});
+
+describe('CoopsService observed current meters (#79)', () => {
+  const readFixtureText = (name: string) =>
+    readFileSync(new URL(`../../fixtures/coops/${name}`, import.meta.url), 'utf8');
+
+  const CB_OBSERVED = readFixtureText('currents-cb0102-bin4-english-gmt.json');
+  const PUG_OBSERVED = readFixtureText('currents-PUG1701-bin33-20170501.json');
+  const MDAPI_CB = readFixtureText('mdapi-cb0102-expanded.json');
+  const MDAPI_ACT = readFixtureText('mdapi-ACT4176-expanded.json');
+  const CURRENTS_CATALOG = readFixtureText('coops-currents.json');
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setup();
+  });
+
+  it('fetches product=currents, sanitizes literal "null" metadata.name, and classifies observed error bodies', async () => {
+    const responses: Record<string, Response> = {
+      cb0102: new Response(CB_OBSERVED, { headers: { 'content-type': 'application/json' } }),
+      PUG1701: new Response(PUG_OBSERVED, { headers: { 'content-type': 'application/json' } }),
+      BADBIN: new Response(readFixtureText('currents-cb0102-bin999.json'), { status: 400 }),
+      NOBIN: new Response(readFixtureText('currents-PUG1701-nobin.json'), { status: 400 }),
+      INVALID: new Response(readFixtureText('currents-zz9999.json'), { status: 400 }),
+    };
+
+    const http = installCoopsFake((_endpoint, url) => {
+      const station = url.searchParams.get('station') ?? '';
+      return responses[station]!.clone();
+    });
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const cb = await svc.fetchObservedCurrents(
+      {
+        station: 'cb0102',
+        begin_date: '20261226',
+        end_date: '20261226',
+        time_zone: 'gmt',
+        units: 'english',
+      },
+      createMockContext(),
+    );
+    expect(cb.stationName).toBe('Cape Henry LB 2CH');
+    expect(cb.data).toHaveLength(239);
+    expect(callsTo(http, 'data')[0]!.searchParams.get('product')).toBe('currents');
+    expect(callsTo(http, 'data')[0]!.searchParams.has('bin')).toBe(false);
+
+    const pug = await svc.fetchObservedCurrents(
+      {
+        station: 'PUG1701',
+        begin_date: '20170501',
+        end_date: '20170501',
+        time_zone: 'gmt',
+        units: 'english',
+        bin: 33,
+      },
+      createMockContext(),
+    );
+    expect(pug.stationName).toBeUndefined();
+    expect(pug.data).toHaveLength(240);
+    expect(callsTo(http, 'data')[1]!.searchParams.get('bin')).toBe('33');
+
+    await expect(
+      svc.fetchObservedCurrents(
+        {
+          station: 'BADBIN',
+          begin_date: '20261226',
+          end_date: '20261226',
+          time_zone: 'gmt',
+          units: 'english',
+          bin: 999,
+        },
+        createMockContext(),
+      ),
+    ).rejects.toMatchObject({ coopsReason: 'bin_unavailable' });
+
+    await expect(
+      svc.fetchObservedCurrents(
+        {
+          station: 'NOBIN',
+          begin_date: '20170501',
+          end_date: '20170501',
+          time_zone: 'gmt',
+          units: 'english',
+        },
+        createMockContext(),
+      ),
+    ).rejects.toMatchObject({ coopsReason: 'bin_required' });
+
+    await expect(
+      svc.fetchObservedCurrents(
+        {
+          station: 'INVALID',
+          begin_date: '20261226',
+          end_date: '20261226',
+          time_zone: 'gmt',
+          units: 'english',
+        },
+        createMockContext(),
+      ),
+    ).rejects.toMatchObject({ coopsReason: 'station_error' });
+  });
+
+  it('caches readCurrentMeterMetadata for 6h, leaves operational failures uncached, and feeds cachedStationObservedDst', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const start = new Date('2026-12-28T00:00:00Z').getTime();
+    vi.setSystemTime(start);
+
+    let failCount = 0;
+    const http = installCoopsFake((endpoint, url) => {
+      if (endpoint === 'catalog' && url.searchParams.get('type') === 'currents') {
+        return new Response(CURRENTS_CATALOG, { headers: { 'content-type': 'application/json' } });
+      }
+      if (endpoint === 'station' && url.pathname.endsWith('/cb0102.json')) {
+        return new Response(MDAPI_CB, { headers: { 'content-type': 'application/json' } });
+      }
+      if (endpoint === 'station' && url.pathname.endsWith('/ACT4176.json')) {
+        return new Response(MDAPI_ACT, { headers: { 'content-type': 'application/json' } });
+      }
+      if (endpoint === 'station' && url.pathname.endsWith('/FAIL01.json')) {
+        failCount += 1;
+        return new Response('down', { status: 503 });
+      }
+      throw new Error(`Unexpected ${endpoint}: ${url}`);
+    });
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const first = await svc.readCurrentMeterMetadata('cb0102', createMockContext());
+    expect(first).toMatchObject({
+      kind: 'read',
+      data: { hasCurrentMeter: true, realTimeBin: 4, observedst: true },
+    });
+    const second = await svc.readCurrentMeterMetadata('CB0102', createMockContext());
+    expect(second.kind).toBe('read');
+    expect(callsTo(http, 'station')).toHaveLength(1);
+    expect(callsTo(http, 'station')[0]!.searchParams.get('expand')).toBe('deployments,bins');
+
+    // cachedStationObservedDst reuses currentMeterCache at 0 requests.
+    expect(svc.cachedStationObservedDst('cb0102')).toBe(true);
+
+    // ACT4176 confirms hasCurrentMeter: false.
+    const act = await svc.readCurrentMeterMetadata('ACT4176', createMockContext());
+    expect(act).toMatchObject({ kind: 'read', data: { hasCurrentMeter: false } });
+
+    // Failures are never cached.
+    expect(await svc.readCurrentMeterMetadata('FAIL01', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: false,
+    });
+    expect(await svc.readCurrentMeterMetadata('FAIL01', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: false,
+    });
+    expect(failCount).toBe(2);
+
+    // getStations('currents') feeds cachedStationObservedDst for meter stations at 0 station calls.
+    const meters = await svc.getStations('currents', createMockContext());
+    expect(meters).toHaveLength(84);
+    expect(svc.cachedStationObservedDst('mi0101')).toBe(true);
+
+    // Cache expires after 6 hours.
+    vi.setSystemTime(start + 6 * 60 * 60 * 1000);
+    await svc.readCurrentMeterMetadata('cb0102', createMockContext());
+    expect(callsTo(http, 'station')).toHaveLength(5);
+  });
+
+  it('bounds readCurrentMeterMetadata to 5s, shares in-flight loads, and isolates caller cancellation', async () => {
+    const requests: Request[] = [];
+    let release!: (response: Response) => void;
+    const http = createFetchMock([
+      {
+        match: (request) => coopsEndpoint(request.url) === 'station',
+        respond: (request) => {
+          requests.push(request);
+          return new Promise<Response>((resolve, reject) => {
+            release = resolve;
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      },
+    ]);
+    http.install();
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const leaving = new AbortController();
+    const p1 = svc.readCurrentMeterMetadata(
+      'cb0102',
+      createMockContext({ signal: leaving.signal }),
+    );
+    const p2 = svc.readCurrentMeterMetadata('cb0102', createMockContext());
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+
+    const abortReason = new DOMException('Caller cancelled', 'AbortError');
+    leaving.abort(abortReason);
+    await expect(p1).rejects.toBe(abortReason);
+    expect(requests[0]?.signal.aborted).toBe(false);
+
+    release(new Response(MDAPI_CB, { headers: { 'content-type': 'application/json' } }));
+    await expect(p2).resolves.toMatchObject({ kind: 'read', data: { id: 'cb0102' } });
+    expect(requests).toHaveLength(1);
+
+    const solo = new AbortController();
+    const p3 = svc.readCurrentMeterMetadata('PUG1701', createMockContext({ signal: solo.signal }));
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    solo.abort(abortReason);
+    await expect(p3).rejects.toBe(abortReason);
+    expect(requests[1]?.signal.aborted).toBe(true);
+  });
+
+  it('times out readCurrentMeterMetadata after 5 seconds without retrying', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    const requests: Request[] = [];
+    const http = createFetchMock([
+      {
+        match: (request) => coopsEndpoint(request.url) === 'station',
+        respond: (request) => {
+          requests.push(request);
+          return new Promise<Response>((_resolve, reject) => {
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      },
+    ]);
+    http.install();
+    onTestFinished(() => http.restore());
+
+    const pending = getCoopsService().readCurrentMeterMetadata('cb0102', createMockContext());
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(pending).resolves.toEqual({ kind: 'failed', throttled: false });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.signal.aborted).toBe(true);
+  });
+});
+
+describe('CoopsService High Tide Flooding (#78)', () => {
+  const readFixtureText = (name: string) =>
+    readFileSync(new URL(`../../fixtures/coops/${name}`, import.meta.url), 'utf8');
+
+  const SEATTLE_ANNUAL = readFixtureText('htf-annual-9447130.json');
+  const SEATTLE_OUTLOOK = readFixtureText('htf-outlook-9447130.json');
+  const SEATTLE_PROJECTIONS = readFixtureText('htf-projection-9447130.json');
+  const BUFFALO_OUTLOOK = readFixtureText('htf-outlook-9063020.json');
+  const BUFFALO_PROJECTION_500 = readFixtureText('htf-projection-9063020.html');
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setup();
+  });
+
+  it('caches fetchAnnualFloodCounts for 6h (case-insensitive), retries transient 503, and maps 403 to upstream_throttled without retry or caching', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const start = new Date('2026-12-28T00:00:00Z').getTime();
+    vi.setSystemTime(start);
+
+    let flakyAttempts = 0;
+    const http = installCoopsFake((endpoint, url) => {
+      if (endpoint !== 'htf_annual') throw new Error(`Unexpected ${endpoint}: ${url}`);
+      const station = url.searchParams.get('station');
+      if (station === '9447130') return new Response(SEATTLE_ANNUAL);
+      if (station === '8665530') {
+        flakyAttempts += 1;
+        if (flakyAttempts === 1) return new Response('temporary outage', { status: 503 });
+        return new Response(readFixtureText('htf-annual-8665530.json'));
+      }
+      if (station === '4030001') {
+        return new Response('{"message":"Forbidden"}', { status: 403 });
+      }
+      throw new Error(`Unexpected station: ${station}`);
+    });
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const first = await svc.fetchAnnualFloodCounts('9447130', createMockContext());
+    expect(first.rows).toHaveLength(107);
+    await svc.fetchAnnualFloodCounts('9447130', createMockContext());
+    expect(callsTo(http, 'htf_annual')).toHaveLength(1);
+    expect(Object.fromEntries(callsTo(http, 'htf_annual')[0]!.searchParams)).toEqual({
+      station: '9447130',
+      application: 'test',
+    });
+
+    // Expires at 6 hours
+    vi.setSystemTime(start + 6 * 60 * 60 * 1000 - 1);
+    await svc.fetchAnnualFloodCounts('9447130', createMockContext());
+    expect(callsTo(http, 'htf_annual')).toHaveLength(1);
+
+    vi.setSystemTime(start + 6 * 60 * 60 * 1000);
+    await svc.fetchAnnualFloodCounts('9447130', createMockContext());
+    expect(callsTo(http, 'htf_annual')).toHaveLength(2);
+
+    // Transient 503 retried once via fake timer backoff and succeeds
+    const retryPending = svc.fetchAnnualFloodCounts('8665530', createMockContext());
+    await vi.advanceTimersByTimeAsync(2_000);
+    const retried = await retryPending;
+    expect(retried.stationName).toBe('Charleston, SC');
+    expect(flakyAttempts).toBe(2);
+
+    // HTTP 403 is never retried and never cached
+    const countBefore403 = callsTo(http, 'htf_annual').length;
+    await expect(svc.fetchAnnualFloodCounts('4030001', createMockContext())).rejects.toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      data: { reason: 'upstream_throttled', retryable: true, status: 403 },
+    });
+    expect(callsTo(http, 'htf_annual')).toHaveLength(countBefore403 + 1);
+
+    await expect(svc.fetchAnnualFloodCounts('4030001', createMockContext())).rejects.toMatchObject({
+      data: { reason: 'upstream_throttled' },
+    });
+    expect(callsTo(http, 'htf_annual')).toHaveLength(countBefore403 + 2);
+  });
+
+  it('shares in-flight fetchAnnualFloodCounts across concurrent callers, isolates single-caller abort, and aborts upstream when sole caller cancels', async () => {
+    const requests: Request[] = [];
+    let release!: (response: Response) => void;
+    const http = createFetchMock([
+      {
+        match: (request) => coopsEndpoint(request.url) === 'htf_annual',
+        respond: (request) => {
+          requests.push(request);
+          return new Promise<Response>((resolve, reject) => {
+            release = resolve;
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      },
+    ]);
+    http.install();
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const leaving = new AbortController();
+    const p1 = svc.fetchAnnualFloodCounts('9447130', createMockContext({ signal: leaving.signal }));
+    const p2 = svc.fetchAnnualFloodCounts('9447130', createMockContext());
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+
+    const abortReason = new DOMException('Caller cancelled', 'AbortError');
+    leaving.abort(abortReason);
+    await expect(p1).rejects.toBe(abortReason);
+    expect(requests[0]?.signal.aborted).toBe(false);
+
+    release(new Response(SEATTLE_ANNUAL));
+    await expect(p2).resolves.toMatchObject({ stationName: 'Seattle, WA' });
+    expect(requests).toHaveLength(1);
+
+    // Pre-aborted caller rejects immediately even on warm cache
+    const preAborted = new AbortController();
+    preAborted.abort(abortReason);
+    await expect(
+      svc.fetchAnnualFloodCounts('9447130', createMockContext({ signal: preAborted.signal })),
+    ).rejects.toBe(abortReason);
+
+    // Sole caller cancelling aborts upstream fetch
+    const solo = new AbortController();
+    const p3 = svc.fetchAnnualFloodCounts('8665530', createMockContext({ signal: solo.signal }));
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    solo.abort(abortReason);
+    await expect(p3).rejects.toBe(abortReason);
+    expect(requests[1]?.signal.aborted).toBe(true);
+  });
+
+  it('caches readHtfAnnualOutlook and readHtfDecadalProjections for 6h and leaves failures (500 HTML, 403, invalid JSON) uncached without retry', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const start = new Date('2026-12-28T00:00:00Z').getTime();
+    vi.setSystemTime(start);
+
+    const http = installCoopsFake((endpoint, url) => {
+      const station = url.searchParams.get('station');
+      if (endpoint === 'htf_outlook') {
+        if (station === '9447130') return new Response(SEATTLE_OUTLOOK);
+        if (station === '9063020') return new Response(BUFFALO_OUTLOOK);
+        if (station === '4030001') return new Response('{"message":"Forbidden"}', { status: 403 });
+        return new Response('<<bad>>');
+      }
+      if (endpoint === 'htf_projections') {
+        if (station === '9447130') return new Response(SEATTLE_PROJECTIONS);
+        if (station === '9063020')
+          return new Response(BUFFALO_PROJECTION_500, {
+            status: 500,
+            headers: { 'content-type': 'text/html' },
+          });
+        if (station === '4030001') return new Response('{"message":"Forbidden"}', { status: 403 });
+        return Response.json({ count: 0, stnId: station, DecadalProjection: [] });
+      }
+      throw new Error(`Unexpected ${endpoint}: ${url}`);
+    });
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+
+    // Outlook ok + empty cached 6h
+    expect(await svc.readHtfAnnualOutlook('9447130', createMockContext())).toMatchObject({
+      kind: 'ok',
+      outlook: { met_year: 2026, low_days: 3, high_days: 8 },
+    });
+    await svc.readHtfAnnualOutlook('9447130', createMockContext());
+    expect(await svc.readHtfAnnualOutlook('9063020', createMockContext())).toEqual({
+      kind: 'empty',
+    });
+    await svc.readHtfAnnualOutlook('9063020', createMockContext());
+    expect(callsTo(http, 'htf_outlook')).toHaveLength(2);
+
+    // Outlook 403 and invalid JSON uncached, never retried
+    expect(await svc.readHtfAnnualOutlook('4030001', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: true,
+    });
+    expect(await svc.readHtfAnnualOutlook('4030001', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: true,
+    });
+    expect(await svc.readHtfAnnualOutlook('9990001', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: false,
+    });
+    expect(callsTo(http, 'htf_outlook')).toHaveLength(5);
+
+    // Projections ok + empty cached 6h; 500 HTML + 403 uncached
+    const proj = await svc.readHtfDecadalProjections('9447130', createMockContext());
+    expect(proj.kind === 'ok' && proj.projections).toHaveLength(27);
+    await svc.readHtfDecadalProjections('9447130', createMockContext());
+    expect(await svc.readHtfDecadalProjections('1111111', createMockContext())).toEqual({
+      kind: 'empty',
+    });
+    await svc.readHtfDecadalProjections('1111111', createMockContext());
+    expect(callsTo(http, 'htf_projections')).toHaveLength(2);
+
+    expect(await svc.readHtfDecadalProjections('9063020', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: false,
+    });
+    expect(await svc.readHtfDecadalProjections('9063020', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: false,
+    });
+    expect(await svc.readHtfDecadalProjections('4030001', createMockContext())).toEqual({
+      kind: 'failed',
+      throttled: true,
+    });
+    expect(callsTo(http, 'htf_projections')).toHaveLength(5);
+
+    // Expires at 6 hours
+    vi.setSystemTime(start + 6 * 60 * 60 * 1000);
+    await svc.readHtfAnnualOutlook('9447130', createMockContext());
+    await svc.readHtfDecadalProjections('9447130', createMockContext());
+    expect(callsTo(http, 'htf_outlook')).toHaveLength(6);
+    expect(callsTo(http, 'htf_projections')).toHaveLength(6);
+  });
+
+  it('bounds optional outlook and projections reads to 5s without retrying and isolates caller cancellation', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    const requests: Request[] = [];
+    const http = createFetchMock([
+      {
+        match: (request) => {
+          const ep = coopsEndpoint(request.url);
+          return ep === 'htf_outlook' || ep === 'htf_projections';
+        },
+        respond: (request) => {
+          requests.push(request);
+          return new Promise<Response>((_resolve, reject) => {
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      },
+    ]);
+    http.install();
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+    const pOutlook = svc.readHtfAnnualOutlook('9447130', createMockContext());
+    const pProj = svc.readHtfDecadalProjections('9447130', createMockContext());
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(pOutlook).resolves.toEqual({ kind: 'failed', throttled: false });
+    await expect(pProj).resolves.toEqual({ kind: 'failed', throttled: false });
+    expect(requests).toHaveLength(2);
+    expect(requests.every((r) => r.signal.aborted)).toBe(true);
+  });
+
+  it('checkFloodStationCatalogs short-circuits on match, distinguishes not_found from unknown, and propagates abort', async () => {
+    const http = installCoopsFake((endpoint, url) => {
+      if (endpoint !== 'catalog') throw new Error(`Unexpected ${endpoint}: ${url}`);
+      const type = url.searchParams.get('type');
+      if (type === 'waterlevels') {
+        return Response.json({
+          stations: [{ id: '9063020', name: 'Buffalo', lat: 42.88, lng: -78.89 }],
+        });
+      }
+      if (type === 'historicwl') {
+        return Response.json({
+          stations: [{ id: '1611347', name: 'Port Allen', lat: 21.9, lng: -159.6 }],
+        });
+      }
+      if (type === 'tidepredictions') {
+        return Response.json({
+          stations: [{ id: 'TWC1165', name: 'Peavine Pass', lat: 48.6, lng: -122.8 }],
+        });
+      }
+      return Response.json({ stations: [] });
+    });
+    onTestFinished(() => http.restore());
+
+    const svc = getCoopsService();
+
+    // Active waterlevels gauge hits on first catalog (1 call total)
+    expect(await svc.checkFloodStationCatalogs('9063020', createMockContext())).toBe('known');
+    expect(callsTo(http, 'catalog').map((u) => u.searchParams.get('type'))).toEqual([
+      'waterlevels',
+    ]);
+
+    // Case-insensitive hit on tidepredictions checks waterlevels (cached), historicwl, tidepredictions
+    expect(await svc.checkFloodStationCatalogs('twc1165', createMockContext())).toBe('known');
+    expect(callsTo(http, 'catalog').map((u) => u.searchParams.get('type'))).toEqual([
+      'waterlevels',
+      'historicwl',
+      'tidepredictions',
+    ]);
+
+    // Unknown ID confirmed absent from all three (0 extra calls because all 3 cached)
+    expect(await svc.checkFloodStationCatalogs('9999999', createMockContext())).toBe('not_found');
+    expect(callsTo(http, 'catalog')).toHaveLength(3);
+
+    // Unavailable catalog yields 'unknown' rather than 'not_found' (non-retryable 404)
+    setup();
+    http.restore();
+    const flaky = installCoopsFake((endpoint, url) => {
+      if (endpoint === 'catalog' && url.searchParams.get('type') === 'historicwl') {
+        return new Response('unavailable', { status: 404 });
+      }
+      return Response.json({ stations: [] });
+    });
+    onTestFinished(() => flaky.restore());
+
+    expect(await getCoopsService().checkFloodStationCatalogs('9999999', createMockContext())).toBe(
+      'unknown',
+    );
+
+    // Caller cancellation propagates untouched
+    setup();
+    flaky.restore();
+    const abortReason = new DOMException('Caller cancelled', 'AbortError');
+    const aborted = new AbortController();
+    aborted.abort(abortReason);
+    await expect(
+      getCoopsService().checkFloodStationCatalogs(
+        '9999999',
+        createMockContext({ signal: aborted.signal }),
+      ),
+    ).rejects.toBe(abortReason);
   });
 });

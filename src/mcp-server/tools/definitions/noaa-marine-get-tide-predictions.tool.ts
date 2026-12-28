@@ -9,7 +9,12 @@ import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { clampLimit, limitSchema, offsetSchema } from '@/mcp-server/tools/limit-clamp.js';
 import { stationNameGuard } from '@/mcp-server/tools/station-name-guard.js';
 import { getCoopsService, isCoopsBodyError } from '@/services/coops/coops-service.js';
-import { COOPS_DATE_FORM, validateCoopsDateRange } from '@/services/coops/date-range.js';
+import {
+  autumnDstNotice,
+  COOPS_DATE_FORM,
+  dstClockChangeDates,
+  validateCoopsDateRange,
+} from '@/services/coops/date-range.js';
 import { tidePredictionClass } from '@/services/coops/prediction-class.js';
 import { pageDisclosure, pageNotice, pageRows } from '@/services/coops/row-page.js';
 
@@ -117,7 +122,7 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
       .string()
       .optional()
       .describe(
-        'What this page of the prediction series covers and how to reach the next one, opening with the requested and applied values when limit was clamped to its cap. Present when the response is a page rather than the whole matched series, or limit was clamped.',
+        'What this page of the prediction series covers and how to reach the next one, opening with the requested and applied values when limit was clamped to its cap, and naming any autumn daylight-saving clock-back date in an lst_ldt hourly or 6min range where CO-OPS omits the first 01:00 hour. Present whenever any of these apply.',
       ),
     truncated: z
       .boolean()
@@ -422,6 +427,16 @@ export const noaaMarineGetTidePredictions = tool('noaa_marine_get_tide_predictio
     const page = pageRows(predictions, { limit: limit.applied, offset: input.offset });
     const notices: string[] = [];
     if (limit.notice) notices.push(limit.notice);
+
+    const dstDates =
+      input.time_zone === 'lst_ldt' && input.interval !== 'hilo'
+        ? dstClockChangeDates(range.beginDate, range.endDate)
+        : undefined;
+    if (dstDates && dstDates.autumn.length > 0) {
+      const observedst = await svc.readStationObservedDst(stationId, ctx);
+      if (observedst !== false) notices.push(autumnDstNotice(dstDates.autumn, observedst));
+    }
+
     if (!page.whole) {
       ctx.enrich(pageDisclosure(page));
       notices.push(pageNotice(page, 'predictions'));

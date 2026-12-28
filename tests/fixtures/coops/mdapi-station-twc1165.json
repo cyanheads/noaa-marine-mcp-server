@@ -1,0 +1,29 @@
+{
+  "count": 1,
+  "units": null,
+  "stations": [
+    {
+      "state": "",
+      "tidepredoffsets": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/TWC1165/tidepredoffsets.json"
+      },
+      "type": "S",
+      "timemeridian": null,
+      "reference_id": "9444900",
+      "timezonecorr": -8,
+      "id": "TWC1165",
+      "name": "Peavine Pass",
+      "lat": 48.6,
+      "lng": -122.8,
+      "affiliations": "",
+      "portscode": "",
+      "products": null,
+      "disclaimers": null,
+      "notices": null,
+      "self": null,
+      "expand": null,
+      "tideType": ""
+    }
+  ],
+  "self": null
+}

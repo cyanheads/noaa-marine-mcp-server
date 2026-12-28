@@ -85,9 +85,11 @@ export interface StationState {
   state: string;
 }
 
-/** The three CO-OPS station catalogs, as fetched. */
+/** The CO-OPS station catalogs, as fetched. */
 export interface CoopsCatalogs {
   current: readonly CoopsStation[];
+  /** Active observed current-meter stations (`type=currents`), optional when omitted or unread. */
+  currents?: readonly CoopsStation[];
   tide: readonly CoopsStation[];
   waterLevel: readonly CoopsStation[];
 }
@@ -111,8 +113,8 @@ function isStateCode(value: string | undefined): value is string {
  * 3. The non-code value on the station's first row (`FM`, a country name), as published and
  *    unmarked. No state filter reaches it, since the filter takes codes only.
  *
- * A station none of these covers is absent from the map. Non-code values and
- * `currentpredictions` rows, which carry no state, are never a derivation source.
+ * A station none of these covers is absent from the map. Non-code values, `currentpredictions`,
+ * and `currents` rows, which carry no state, are never a derivation source.
  *
  * Every stateless station is compared with every state-bearing row, so this runs once per
  * catalog refresh, not per request.
@@ -120,7 +122,12 @@ function isStateCode(value: string | undefined): value is string {
 export function resolveStationStates(catalogs: CoopsCatalogs): Map<string, StationState> {
   const firstRow = new Map<string, CoopsStation>();
   const published = new Map<string, string>();
-  for (const row of [...catalogs.tide, ...catalogs.current, ...catalogs.waterLevel]) {
+  for (const row of [
+    ...catalogs.tide,
+    ...catalogs.current,
+    ...catalogs.waterLevel,
+    ...(catalogs.currents ?? []),
+  ]) {
     if (!firstRow.has(row.id)) firstRow.set(row.id, row);
     if (!published.has(row.id) && isStateCode(row.state)) published.set(row.id, row.state);
   }

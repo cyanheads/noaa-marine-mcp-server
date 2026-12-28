@@ -3,6 +3,7 @@
  * @module tests/mcp-server/tools/noaa-marine-get-water-level.tool.test
  */
 
+import { readFileSync } from 'node:fs';
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import {
@@ -17,7 +18,7 @@ import {
   type CoopsService,
   getCoopsService,
   initCoopsService,
-  type StationFloodData,
+  type StationRecord,
 } from '@/services/coops/coops-service.js';
 import type { CoopsStation, CoopsStationType } from '@/services/coops/types.js';
 import {
@@ -56,7 +57,8 @@ function setupCoops() {
  * stay off the network, and no flood-threshold notice joins the notices they pin. The
  * flood-threshold suite drops the stub and reads records through the fake upstream.
  */
-const EVERY_DATUM_FLOOD_DATA: StationFloodData = {
+const EVERY_DATUM_FLOOD_DATA: StationRecord = {
+  datumEpoch: null,
   datums: new Map([
     ['MLLW', 1],
     ['MHHW', 2],
@@ -68,15 +70,17 @@ const EVERY_DATUM_FLOOD_DATA: StationFloodData = {
     ['GL_LWD', 0.5],
     ['CRD_OFFSET', 0.2],
   ]),
+  disclaimers: [],
   floodLevels: { nws_minor: 3 },
   greatLakes: true,
+  observedst: null,
 };
 
 describe('noaaMarineGetWaterLevel', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     setupCoops();
-    vi.spyOn(getCoopsService(), 'readStationFloodData').mockResolvedValue({
+    vi.spyOn(getCoopsService(), 'readStationRecord').mockResolvedValue({
       kind: 'read',
       data: EVERY_DATUM_FLOOD_DATA,
     });
@@ -2486,7 +2490,7 @@ describe('noaaMarineGetWaterLevel', () => {
       const reads = callsTo(http, 'station');
       expect(reads).toHaveLength(1);
       expect(reads[0]!.pathname).toBe('/mdapi/prod/webapi/stations/8665530.json');
-      expect(reads[0]!.searchParams.get('expand')).toBe('floodlevels,datums');
+      expect(reads[0]!.searchParams.get('expand')).toBe('floodlevels,datums,disclaimers');
       expect(reads[0]!.searchParams.get('units')).toBe('metric');
     });
 
@@ -2664,9 +2668,12 @@ describe('noaaMarineGetWaterLevel', () => {
         expect(result.isError).toBeFalsy();
         expect(structured.observations).toHaveLength(2);
         expect(structured).not.toHaveProperty('flood_thresholds');
-        const sentence = 'The flood-threshold read for station 8665530 failed';
+        expect(structured).not.toHaveProperty('station_disclaimers');
+        expect(structured).not.toHaveProperty('datum_epoch');
+        const sentence =
+          'The station metadata read for station 8665530 failed, so flood_thresholds, station_disclaimers, and datum_epoch are absent.';
         expect(structured.notice).toContain(sentence);
-        expect(structured.notice).toContain('Retry to obtain the flood thresholds.');
+        expect(structured.notice).toContain('Retry to obtain the station metadata.');
         expect(structured.notice).not.toContain('temporarily refusing');
         expect(textOf(result)).toContain(sentence);
         // A best-effort read is never retried, so a failure costs exactly the one request.
@@ -2687,11 +2694,15 @@ describe('noaaMarineGetWaterLevel', () => {
       expect(result.isError).toBeFalsy();
       expect(structured.observations).toHaveLength(2);
       expect(structured).not.toHaveProperty('flood_thresholds');
+      expect(structured).not.toHaveProperty('station_disclaimers');
+      expect(structured).not.toHaveProperty('datum_epoch');
       for (const surface of [structured.notice ?? '', textOf(result)]) {
-        expect(surface).toContain('The flood-threshold read for station 8665530 failed');
+        expect(surface).toContain(
+          'The station metadata read for station 8665530 failed, so flood_thresholds, station_disclaimers, and datum_epoch are absent.',
+        );
         expect(surface).toContain('temporarily refusing requests');
         expect(surface).toContain('couple of minutes');
-        expect(surface).not.toContain('Retry to obtain the flood thresholds.');
+        expect(surface).not.toContain('Retry to obtain the station metadata.');
       }
       expect(callsTo(http, 'station')).toHaveLength(1);
     });
@@ -2711,7 +2722,7 @@ describe('noaaMarineGetWaterLevel', () => {
       expect(result.isError).toBeFalsy();
       expect(structured.observations).toHaveLength(2);
       expect(structured).not.toHaveProperty('flood_thresholds');
-      expect(structured.notice).toContain('The flood-threshold read for station 8665530 failed');
+      expect(structured.notice).toContain('The station metadata read for station 8665530 failed');
     });
 
     it('propagates the caller cancelling during the read, never folding it into a notice', async () => {
@@ -2732,7 +2743,7 @@ describe('noaaMarineGetWaterLevel', () => {
       expect(result.isError).toBe(true);
       expect(structured.error?.code).toBe(JsonRpcErrorCode.RequestCancelled);
       expect(structured).not.toHaveProperty('notice');
-      expect(textOf(result)).not.toContain('flood-threshold read');
+      expect(textOf(result)).not.toContain('station metadata read');
     });
 
     it('reads a station once across calls, whatever the datum and units', async () => {
@@ -2887,6 +2898,1275 @@ describe('noaaMarineGetWaterLevel', () => {
       expect(notice).toMatch(
         /^Requested limit 1001; applied limit 1000, the per-call cap\. 1 of the 2 sample slots .* CO-OPS publishes no flood thresholds for station 9410678/,
       );
+    });
+  });
+
+  // --- #71: DST clock-change days under lst_ldt ---
+
+  describe('DST clock-change days (#71)', () => {
+    const loadFixture = <T = Record<string, unknown>>(name: string): T =>
+      JSON.parse(
+        readFileSync(new URL(`../../fixtures/coops/${name}`, import.meta.url), 'utf8'),
+      ) as T;
+
+    const SEATTLE_RECORD = loadFixture('mdapi-station-9447130.json');
+    const SEATTLE_SPRING_6MIN = loadFixture<{
+      data: { f?: string; q?: string; s?: string; t: string; v: string }[];
+      metadata: { name: string };
+    }>('9447130-20240310-water-level-lst-ldt.json');
+    const SEATTLE_AUTUMN_6MIN = loadFixture('9447130-20241103-water-level-lst-ldt.json');
+    const SEATTLE_2005_AUTUMN = loadFixture('9447130-20051030-water-level-lst-ldt.json');
+    const SEATTLE_SPRING_HOURLY = loadFixture('9447130-20240310-hourly-height-lst-ldt.json');
+    const SEATTLE_AUTUMN_HOURLY = loadFixture('9447130-20241103-hourly-height-lst-ldt.json');
+    const BATTERY_HIGH_LOW = loadFixture('8518750-20221105-20221107-high-low-lst-ldt.json');
+    const HONOLULU_SPRING = loadFixture<{
+      data: { f?: string; q?: string; s?: string; t: string; v: string }[];
+      metadata: { name: string };
+    }>('1612340-20240310-water-level-lst-ldt.json');
+    const HONOLULU_AUTUMN = loadFixture('1612340-20241103-water-level-lst-ldt.json');
+
+    const stationRecordWithDst = (id: string, name: string, observedst?: boolean | null) => ({
+      count: 1,
+      units: null,
+      stations: [
+        {
+          id,
+          name,
+          greatlakes: false,
+          ...(observedst !== undefined ? { observedst } : {}),
+          floodlevels: {
+            nos_minor: 3.1,
+            nos_moderate: null,
+            nos_major: null,
+            nws_minor: null,
+            nws_moderate: null,
+            nws_major: null,
+            action: null,
+          },
+          datums: {
+            units: 'meters',
+            datums: [
+              { name: 'STND', value: 0 },
+              { name: 'MLLW', value: 1 },
+            ],
+          },
+        },
+      ],
+      self: null,
+    });
+
+    const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+      result.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
+
+    beforeEach(() => {
+      setupCoops();
+    });
+
+    it('emits an autumn DST notice on 9447130 (6min, lst_ldt) across every page with zero extra station reads', async () => {
+      const http = installCoopsFake((endpoint, url) => {
+        if (endpoint === 'station') return Response.json(SEATTLE_RECORD);
+        if (url.searchParams.get('product') === 'predictions')
+          return Response.json({ predictions: [] });
+        return Response.json(SEATTLE_AUTUMN_6MIN);
+      });
+      onTestFinished(() => http.restore());
+
+      const whole = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2024-11-03',
+        end_date: '2024-11-03',
+        limit: 300,
+      });
+      const wholeStructured = whole.structuredContent as Record<string, unknown>;
+      expect(wholeStructured.observations).toHaveLength(240);
+      expect(wholeStructured).not.toHaveProperty('gaps_dropped');
+      expect(wholeStructured.notice).toContain('2024-11-03');
+      expect(wholeStructured.notice).toContain('01:00');
+      expect(wholeStructured.notice).toContain('gmt');
+      expect(wholeStructured.notice).not.toContain('if this station keeps daylight time');
+      expect(textOf(whole)).toContain('2024-11-03');
+      expect(textOf(whole)).toContain('gmt');
+
+      const pastEnd = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2024-11-03',
+        end_date: '2024-11-03',
+        offset: 500,
+        limit: 50,
+      });
+      const pastEndStructured = pastEnd.structuredContent as Record<string, unknown>;
+      expect(pastEndStructured.observations).toEqual([]);
+      expect(pastEndStructured.notice).toContain('2024-11-03');
+      expect(callsTo(http, 'station')).toHaveLength(1);
+      expect(callsTo(http, 'catalog')).toHaveLength(0);
+    });
+
+    it('emits the autumn DST notice on hourly, high_low, pre-2007 dates, and multi-autumn ranges', async () => {
+      const http = installCoopsFake((endpoint, url) => {
+        if (endpoint === 'station') {
+          const id = url.pathname.split('/').pop()!.replace('.json', '');
+          return Response.json(stationRecordWithDst(id, 'Station', true));
+        }
+        const product = url.searchParams.get('product');
+        if (product === 'predictions') return Response.json({ predictions: [] });
+        if (product === 'high_low') return Response.json(BATTERY_HIGH_LOW);
+        if (product === 'hourly_height') return Response.json(SEATTLE_AUTUMN_HOURLY);
+        return Response.json(SEATTLE_2005_AUTUMN);
+      });
+      onTestFinished(() => http.restore());
+
+      const hourly = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2024-11-03',
+        end_date: '2024-11-03',
+        interval: 'hourly',
+      });
+      expect((hourly.structuredContent as Record<string, unknown>).notice).toContain('2024-11-03');
+
+      const highLow = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8518750',
+        begin_date: '2022-11-05',
+        end_date: '2022-11-07',
+        interval: 'high_low',
+      });
+      expect((highLow.structuredContent as Record<string, unknown>).notice).toContain('2022-11-06');
+
+      const pre2007 = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2005-10-30',
+        end_date: '2005-10-30',
+        limit: 300,
+      });
+      expect((pre2007.structuredContent as Record<string, unknown>).notice).toContain('2005-10-30');
+
+      const twoAutumns = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2023-11-05',
+        end_date: '2024-11-03',
+        interval: 'hourly',
+      });
+      const twoNotice = String((twoAutumns.structuredContent as Record<string, unknown>).notice);
+      expect(twoNotice).toContain('2023-11-05');
+      expect(twoNotice).toContain('2024-11-03');
+    });
+
+    it('drops spring 02:00 blanks on 9447130 (6min and hourly) without counting them as gaps, while still counting real gaps', async () => {
+      let extraGap = false;
+      const http = installCoopsFake((endpoint, url) => {
+        if (endpoint === 'station') return Response.json(SEATTLE_RECORD);
+        const product = url.searchParams.get('product');
+        if (product === 'predictions') return Response.json({ predictions: [] });
+        if (product === 'hourly_height') return Response.json(SEATTLE_SPRING_HOURLY);
+        const body = structuredClone(SEATTLE_SPRING_6MIN);
+        if (extraGap) {
+          const row = body.data.find((r) => r.t === '2024-03-10 05:00')!;
+          row.v = '';
+          row.s = '';
+        }
+        return Response.json(body);
+      });
+      onTestFinished(() => http.restore());
+
+      const sixMin = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2024-03-10',
+        end_date: '2024-03-10',
+        limit: 300,
+      });
+      const sixStructured = sixMin.structuredContent as Record<string, unknown>;
+      expect(sixStructured.observations).toHaveLength(230);
+      expect(sixStructured).not.toHaveProperty('gaps_dropped');
+      expect(sixStructured).not.toHaveProperty('notice');
+
+      const hourly = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2024-03-10',
+        end_date: '2024-03-10',
+        interval: 'hourly',
+        limit: 50,
+      });
+      const hourlyStructured = hourly.structuredContent as Record<string, unknown>;
+      expect(hourlyStructured.observations).toHaveLength(23);
+      expect(hourlyStructured).not.toHaveProperty('gaps_dropped');
+      expect(hourlyStructured).not.toHaveProperty('inferred_count');
+      expect(hourlyStructured).not.toHaveProperty('notice');
+
+      extraGap = true;
+      const withRealGap = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2024-03-10',
+        end_date: '2024-03-10',
+        limit: 300,
+      });
+      const gapStructured = withRealGap.structuredContent as Record<string, unknown>;
+      expect(gapStructured.observations).toHaveLength(229);
+      expect(gapStructured.gaps_dropped).toBe(1);
+      expect(gapStructured.notice).toContain('1 of the 230 sample slots');
+    });
+
+    it('leaves observedst: false (1612340) unchanged on autumn and spring dates, and counts any 02:00 blank as a gap', async () => {
+      let injectBlank = false;
+      const http = installCoopsFake((endpoint, url) => {
+        if (endpoint === 'station')
+          return Response.json(stationRecordWithDst('1612340', 'Honolulu', false));
+        if (url.searchParams.get('product') === 'predictions')
+          return Response.json({ predictions: [] });
+        if (url.searchParams.get('begin_date') === '20241103') {
+          return Response.json(HONOLULU_AUTUMN);
+        }
+        const body = structuredClone(HONOLULU_SPRING);
+        if (injectBlank) {
+          const row = body.data.find((r) => r.t === '2024-03-10 02:00')!;
+          row.v = '';
+          row.s = '';
+        }
+        return Response.json(body);
+      });
+      onTestFinished(() => http.restore());
+
+      const autumn = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '1612340',
+        begin_date: '2024-11-03',
+        end_date: '2024-11-03',
+        limit: 300,
+      });
+      expect(autumn.structuredContent).not.toHaveProperty('notice');
+
+      const spring = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '1612340',
+        begin_date: '2024-03-10',
+        end_date: '2024-03-10',
+        limit: 300,
+      });
+      expect(spring.structuredContent).not.toHaveProperty('gaps_dropped');
+      expect(spring.structuredContent).not.toHaveProperty('notice');
+
+      injectBlank = true;
+      const springBlank = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '1612340',
+        begin_date: '2024-03-10',
+        end_date: '2024-03-10',
+        limit: 300,
+      });
+      expect((springBlank.structuredContent as Record<string, unknown>).gaps_dropped).toBe(1);
+    });
+
+    it('uses conditional autumn wording and keeps spring 02:00 blanks counted when observedst is unknown', async () => {
+      const http = installCoopsFake((endpoint, url) => {
+        if (endpoint === 'station') return new Response('unavailable', { status: 503 });
+        if (url.searchParams.get('product') === 'predictions')
+          return Response.json({ predictions: [] });
+        if (url.searchParams.get('begin_date') === '20241103') {
+          return Response.json(SEATTLE_AUTUMN_6MIN);
+        }
+        return Response.json(SEATTLE_SPRING_6MIN);
+      });
+      onTestFinished(() => http.restore());
+
+      const autumn = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2024-11-03',
+        end_date: '2024-11-03',
+        limit: 300,
+      });
+      const autumnNotice = String((autumn.structuredContent as Record<string, unknown>).notice);
+      expect(autumnNotice).toContain('if this station keeps daylight time');
+      expect(autumnNotice).toContain('2024-11-03');
+      expect(autumnNotice).toContain('gmt');
+
+      const spring = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2024-03-10',
+        end_date: '2024-03-10',
+        limit: 300,
+      });
+      expect((spring.structuredContent as Record<string, unknown>).gaps_dropped).toBe(10);
+      expect(callsTo(http, 'catalog')).toHaveLength(0);
+    });
+
+    it('falls back to cached waterlevels catalog when stations/{id}.json omits observedst, spending zero extra requests', async () => {
+      const http = installCoopsFake((endpoint, url) => {
+        if (endpoint === 'catalog') {
+          return Response.json({
+            stations: [
+              { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, observedst: true },
+            ],
+          });
+        }
+        if (endpoint === 'station')
+          return Response.json(stationRecordWithDst('9447130', 'Seattle'));
+        if (url.searchParams.get('product') === 'predictions')
+          return Response.json({ predictions: [] });
+        return Response.json(SEATTLE_SPRING_6MIN);
+      });
+      onTestFinished(() => http.restore());
+
+      // Warm the waterlevels catalog once beforehand.
+      await getCoopsService().getStations('waterlevels', createMockContext());
+      const catalogCallsBefore = callsTo(http, 'catalog').length;
+
+      const result = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2024-03-10',
+        end_date: '2024-03-10',
+        limit: 300,
+      });
+      expect(result.structuredContent).not.toHaveProperty('gaps_dropped');
+      expect(callsTo(http, 'catalog')).toHaveLength(catalogCallsBefore);
+    });
+
+    it('emits no DST notice under gmt, lst, or daily_mean', async () => {
+      const http = installCoopsFake((endpoint, url) => {
+        if (endpoint === 'catalog') {
+          return Response.json({
+            stations: [
+              {
+                id: '9099064',
+                name: 'Duluth',
+                lat: 46.78,
+                lng: -92.09,
+                greatlakes: true,
+                observedst: true,
+              },
+            ],
+          });
+        }
+        if (endpoint === 'station') {
+          const id = url.pathname.split('/').pop()!.replace('.json', '');
+          return Response.json(
+            id === '9099064'
+              ? {
+                  ...DULUTH_9099064,
+                  stations: [
+                    { ...(DULUTH_9099064 as { stations: object[] }).stations[0], observedst: true },
+                  ],
+                }
+              : SEATTLE_RECORD,
+          );
+        }
+        if (url.searchParams.get('product') === 'predictions')
+          return Response.json({ predictions: [] });
+        if (url.searchParams.get('product') === 'daily_mean') {
+          return Response.json({
+            metadata: { name: 'Duluth' },
+            data: [{ t: '2024-11-03 00:00', v: '183.640', f: '0,0' }],
+          });
+        }
+        return Response.json(SEATTLE_AUTUMN_6MIN);
+      });
+      onTestFinished(() => http.restore());
+
+      for (const time_zone of ['gmt', 'lst'] as const) {
+        const res = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id: '9447130',
+          begin_date: '2024-11-03',
+          end_date: '2024-11-03',
+          time_zone,
+          limit: 300,
+        });
+        expect(res.structuredContent).not.toHaveProperty('notice');
+      }
+
+      const daily = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9099064',
+        begin_date: '2024-11-03',
+        end_date: '2024-11-03',
+        datum: 'IGLD',
+        interval: 'daily_mean',
+      });
+      expect(String((daily.structuredContent as Record<string, unknown>).notice)).not.toContain(
+        '01:00',
+      );
+    });
+  });
+
+  // --- #72: CO-OPS inferred water levels ---
+
+  describe('inferred water levels (#72)', () => {
+    const loadFixture = <T = Record<string, unknown>>(name: string): T =>
+      JSON.parse(
+        readFileSync(new URL(`../../fixtures/coops/${name}`, import.meta.url), 'utf8'),
+      ) as T;
+
+    const GRAND_ISLE_HOURLY = loadFixture('8761724-20210829-hourly-height-gmt-metric.json');
+    const GRAND_ISLE_6MIN = loadFixture('8761724-20210829-20210831-water-level-gmt-metric.json');
+    const BUFFALO_DAILY = loadFixture('9063020-20200101-20251231-daily-mean-igld-lst-metric.json');
+    const BATTERY_PRELIM_6MIN = loadFixture(
+      '8518750-20261221-20261226-water-level-gmt-english.json',
+    );
+
+    const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+      result.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
+
+    it('marks only Grand Isle 17:00 (f="1,0") as inferred on hourly, ignoring f="0,1", on both surfaces', async () => {
+      const svc = getCoopsService();
+      vi.spyOn(svc, 'fetchWaterLevel').mockResolvedValue({
+        data: (GRAND_ISLE_HOURLY as { data: unknown[] }).data as never,
+        stationName: 'Grand Isle',
+      });
+      vi.spyOn(svc, 'fetchWaterLevelPredictions').mockResolvedValue([]);
+
+      const result = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8761724',
+        begin_date: '2021-08-29',
+        end_date: '2021-08-29',
+        interval: 'hourly',
+        time_zone: 'gmt',
+        units: 'metric',
+      });
+      const structured = result.structuredContent as {
+        inferred_count?: number;
+        observed_extremes: {
+          max: { inferred?: boolean; time: string; value: number };
+          min: { inferred?: boolean; time: string; value: number };
+        };
+        observations: { inferred?: boolean; time: string; value: number }[];
+      };
+
+      expect(structured.inferred_count).toBe(1);
+      const inferredRows = structured.observations.filter((o) => o.inferred === true);
+      expect(inferredRows.map((o) => o.time)).toEqual(['2021-08-29 17:00']);
+      for (const row of structured.observations) {
+        if (row.time !== '2021-08-29 17:00') expect(row).not.toHaveProperty('inferred');
+      }
+      expect(structured.observed_extremes.max).toEqual({ time: '2021-08-29 19:00', value: 1.745 });
+      expect(structured.observed_extremes.min).toEqual({ time: '2021-08-29 00:00', value: 0.462 });
+
+      const text = textOf(result);
+      expect(text).toContain('2021-08-29 17:00: 1.304 m ±0 [inferred]');
+      expect(text).not.toContain('2021-08-29 18:00: 1.623 m ±0.04 [inferred]');
+      expect(text).toContain('inferred_count');
+      expect(text).toContain('1');
+    });
+
+    it('reports inferred_count: 9 across every page (including past-end empty pages) for Grand Isle 3-day 6min capture', async () => {
+      const svc = getCoopsService();
+      vi.spyOn(svc, 'fetchWaterLevel').mockResolvedValue({
+        data: (GRAND_ISLE_6MIN as { data: unknown[] }).data as never,
+        stationName: 'Grand Isle',
+      });
+      vi.spyOn(svc, 'fetchWaterLevelPredictions').mockResolvedValue([]);
+
+      const full = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8761724',
+        begin_date: '2021-08-29',
+        end_date: '2021-08-31',
+        interval: '6min',
+        time_zone: 'gmt',
+        units: 'metric',
+        limit: 1000,
+      });
+      const fullStructured = full.structuredContent as {
+        inferred_count?: number;
+        observations: { inferred?: boolean; time: string }[];
+      };
+      expect(fullStructured.inferred_count).toBe(9);
+      const markedTimes = fullStructured.observations.filter((o) => o.inferred).map((o) => o.time);
+      expect(markedTimes).toHaveLength(9);
+      // Includes 17:42 where f="1,0,0,1" (both I=1 and T=1)
+      expect(markedTimes).toContain('2021-08-29 17:42');
+
+      // Page 1 (rows 0..49, none inferred) still carries inferred_count: 9
+      const page1 = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8761724',
+        begin_date: '2021-08-29',
+        end_date: '2021-08-31',
+        interval: '6min',
+        time_zone: 'gmt',
+        units: 'metric',
+        limit: 50,
+        offset: 0,
+      });
+      expect((page1.structuredContent as Record<string, unknown>).inferred_count).toBe(9);
+      expect(textOf(page1)).toContain('inferred_count');
+
+      // Past-end empty page still carries inferred_count: 9 on both surfaces
+      const pastEnd = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8761724',
+        begin_date: '2021-08-29',
+        end_date: '2021-08-31',
+        interval: '6min',
+        time_zone: 'gmt',
+        units: 'metric',
+        limit: 50,
+        offset: 1000,
+      });
+      const pastEndStructured = pastEnd.structuredContent as Record<string, unknown>;
+      expect(pastEndStructured.observations).toEqual([]);
+      expect(pastEndStructured.inferred_count).toBe(9);
+      expect(textOf(pastEnd)).toContain('inferred_count');
+    });
+
+    it('reports inferred_count: 33 on Buffalo 2020-2025 daily_mean capture and marks high_low f="1,0"', async () => {
+      const svc = getCoopsService();
+      vi.spyOn(svc, 'findStation').mockResolvedValue({
+        id: '9063020',
+        name: 'Buffalo',
+        lat: 42.88,
+        lng: -78.89,
+        greatlakes: true,
+      });
+      vi.spyOn(svc, 'fetchWaterLevel').mockResolvedValue({
+        data: (BUFFALO_DAILY as { data: unknown[] }).data as never,
+        stationName: 'Buffalo',
+      });
+
+      const daily = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9063020',
+        begin_date: '2020-01-01',
+        end_date: '2025-12-31',
+        datum: 'IGLD',
+        interval: 'daily_mean',
+        units: 'metric',
+        limit: 100,
+      });
+      const dailyStructured = daily.structuredContent as {
+        inferred_count?: number;
+        observations: { inferred?: boolean; time: string }[];
+      };
+      expect(dailyStructured.inferred_count).toBe(33);
+      expect(
+        dailyStructured.observations.find((o) => o.time === '2020-02-27 00:00')?.inferred,
+      ).toBe(true);
+
+      // high_low fixture with f="1,0"
+      vi.spyOn(svc, 'fetchWaterLevel').mockResolvedValue({
+        data: [
+          { t: '2021-08-29 06:00', v: '0.400', ty: 'LL', f: '0,0' },
+          { t: '2021-08-29 18:54', v: '1.729', ty: 'HH', f: '1,0' },
+        ],
+        stationName: 'Grand Isle',
+      });
+      vi.spyOn(svc, 'fetchWaterLevelPredictions').mockResolvedValue([]);
+      const highLow = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8761724',
+        begin_date: '2021-08-29',
+        end_date: '2021-08-29',
+        interval: 'high_low',
+        time_zone: 'gmt',
+        units: 'metric',
+      });
+      const hlStructured = highLow.structuredContent as {
+        inferred_count?: number;
+        observed_extremes: { max: { inferred?: boolean }; min: { inferred?: boolean } };
+        observations: { inferred?: boolean; time: string }[];
+      };
+      expect(hlStructured.inferred_count).toBe(1);
+      expect(hlStructured.observations[1]?.inferred).toBe(true);
+      expect(hlStructured.observed_extremes.max.inferred).toBe(true);
+      expect(hlStructured.observed_extremes.min).not.toHaveProperty('inferred');
+    });
+
+    it('never marks preliminary 6min rows (q="p") or dropped blank rows (f="1,1") as inferred', async () => {
+      const svc = getCoopsService();
+      vi.spyOn(svc, 'fetchWaterLevel').mockResolvedValue({
+        data: (BATTERY_PRELIM_6MIN as { data: unknown[] }).data as never,
+        stationName: 'The Battery',
+      });
+      vi.spyOn(svc, 'fetchWaterLevelPredictions').mockResolvedValue([]);
+
+      const prelim = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8518750',
+        begin_date: '2026-12-21',
+        end_date: '2026-12-26',
+        interval: '6min',
+        time_zone: 'gmt',
+        units: 'english',
+        limit: 1000,
+      });
+      const prelimStructured = prelim.structuredContent as {
+        inferred_count?: number;
+        observations: { inferred?: boolean }[];
+      };
+      expect(prelimStructured).not.toHaveProperty('inferred_count');
+      expect(prelimStructured.observations.every((o) => !('inferred' in o))).toBe(true);
+
+      // Blank hourly_height row carrying f="1,1" is dropped and not counted
+      vi.spyOn(svc, 'fetchWaterLevel').mockResolvedValue({
+        data: [
+          { t: '2025-01-15 01:00', v: '1.000', s: '0.01', f: '0,0' },
+          { t: '2025-01-15 02:00', v: '', s: '', f: '1,1' },
+          { t: '2025-01-15 03:00', v: '1.200', s: '0.01', f: '0,0' },
+        ],
+        stationName: 'Seattle',
+      });
+      const blankHourly = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2025-01-15',
+        end_date: '2025-01-15',
+        interval: 'hourly',
+      });
+      expect(blankHourly.structuredContent).not.toHaveProperty('inferred_count');
+      expect((blankHourly.structuredContent as Record<string, unknown>).gaps_dropped).toBe(1);
+
+      // Non-"1" first tokens (e.g. "2,0,0,0", missing f) and 6min rows lacking q are never inferred
+      vi.spyOn(svc, 'fetchWaterLevel').mockResolvedValue({
+        data: [
+          { t: '2025-01-15 01:00', v: '1.000', s: '0.01', f: '2,0,0,0', q: 'v' },
+          { t: '2025-01-15 01:06', v: '1.100', s: '0.01', f: '1,0,0,0' },
+          { t: '2025-01-15 01:12', v: '1.200', s: '0.01', q: 'v' },
+        ],
+        stationName: 'Seattle',
+      });
+      const edgeSixMin = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2025-01-15',
+        end_date: '2025-01-15',
+        interval: '6min',
+      });
+      expect(edgeSixMin.structuredContent).not.toHaveProperty('inferred_count');
+    });
+
+    it('preserves earliest-timestamp tie rule on observed_extremes for inferred-vs-measured ties and renders markers in format()', async () => {
+      const svc = getCoopsService();
+      // Earlier max (10:00) is inferred, later tied max (11:00) is measured;
+      // Later min (12:00) is inferred and appears BEFORE earlier tied min (09:00) measured.
+      vi.spyOn(svc, 'fetchWaterLevel').mockResolvedValue({
+        data: [
+          { t: '2025-01-15 10:00', v: '5.000', s: '0.01', f: '1,0' },
+          { t: '2025-01-15 11:00', v: '5.000', s: '0.01', f: '0,0' },
+          { t: '2025-01-15 12:00', v: '1.000', s: '0.01', f: '1,0' },
+          { t: '2025-01-15 09:00', v: '1.000', s: '0.01', f: '0,0' },
+        ],
+        stationName: 'Grand Isle',
+      });
+      vi.spyOn(svc, 'fetchWaterLevelPredictions').mockResolvedValue([
+        { t: '2025-01-15 10:00', v: '4.000' },
+        { t: '2025-01-15 09:00', v: '2.000' },
+      ]);
+
+      const result = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8761724',
+        begin_date: '2025-01-15',
+        end_date: '2025-01-15',
+        interval: 'hourly',
+        time_zone: 'gmt',
+        units: 'metric',
+      });
+      const structured = result.structuredContent as {
+        inferred_count?: number;
+        observed_extremes: {
+          max: { inferred?: boolean; time: string; value: number };
+          min: { inferred?: boolean; time: string; value: number };
+        };
+        residual_summary?: Record<string, unknown>;
+      };
+
+      expect(structured.inferred_count).toBe(2);
+      expect(structured.observed_extremes.max).toEqual({
+        time: '2025-01-15 10:00',
+        value: 5,
+        inferred: true,
+      });
+      expect(structured.observed_extremes.min).toEqual({
+        time: '2025-01-15 09:00',
+        value: 1,
+      });
+      expect(structured.observed_extremes.min).not.toHaveProperty('inferred');
+      expect(structured.residual_summary).not.toHaveProperty('inferred');
+
+      const text = textOf(result);
+      expect(text).toContain('**Max observed:** 5 m at 2025-01-15 10:00 (inferred)');
+      expect(text).toContain('**Min observed:** 1 m at 2025-01-15 09:00');
+      expect(text).not.toContain('**Min observed:** 1 m at 2025-01-15 09:00 (inferred)');
+    });
+  });
+
+  // --- #76: station disclaimers and tidal datum epoch ---
+
+  describe('station disclaimers and datum_epoch (#76)', () => {
+    const loadFixture = <T = Record<string, unknown>>(name: string): T =>
+      JSON.parse(
+        readFileSync(new URL(`../../fixtures/coops/${name}`, import.meta.url), 'utf8'),
+      ) as T;
+
+    const NIAGARA_9063007 = loadFixture('mdapi-station-9063007.json');
+    const ARANSAS_8775241 = loadFixture('mdapi-station-8775241.json');
+    const SEATTLE_9447130 = loadFixture('mdapi-station-9447130.json');
+    const GRAND_ISLE_8761724 = loadFixture('mdapi-station-8761724.json');
+    const ST_HELENS_9439201_LIVE = loadFixture('mdapi-station-9439201.json');
+
+    const DAY = { begin_date: '20251001', end_date: '20251001' };
+
+    const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+      result.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
+
+    function installStationHttp(
+      stationPayload: Record<string, Record<string, unknown>>,
+    ): FetchMockHarness {
+      const http = installCoopsFake((endpoint, url) => {
+        if (endpoint === 'station') {
+          const id = url.pathname.split('/').pop()!.replace('.json', '');
+          const record = stationPayload[id];
+          if (!record) return new Response('not found', { status: 404 });
+          return Response.json(record);
+        }
+        if (url.searchParams.get('product') === 'predictions') {
+          return Response.json({ predictions: [] });
+        }
+        return Response.json({
+          metadata: { name: 'Station' },
+          data: [
+            { t: '2025-10-01 00:00', v: '2.100', s: '0.010', f: '0,0,0,0', q: 'v' },
+            { t: '2025-10-01 00:06', v: '2.150', s: '0.010', f: '0,0,0,0', q: 'v' },
+          ],
+        });
+      });
+      onTestFinished(() => http.restore());
+      return http;
+    }
+
+    beforeEach(() => {
+      setupCoops();
+    });
+
+    it('returns Niagara caution with mailto link, collapsed whitespace, and no datum_epoch on 9063007 IGLD', async () => {
+      const http = installStationHttp({ '9063007': NIAGARA_9063007 });
+      const result = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9063007',
+        datum: 'IGLD',
+        ...DAY,
+      });
+      const structured = result.structuredContent as {
+        datum_epoch?: string;
+        station_disclaimers?: string[];
+      };
+
+      expect(result.isError).toBeFalsy();
+      expect(structured).not.toHaveProperty('datum_epoch');
+      expect(structured.station_disclaimers).toEqual([
+        'Water Level data from this station not to be used for navigation. For more information please contact CO-OPS User Services (mailto:tide.predictions@noaa.gov).',
+      ]);
+      const text = textOf(result);
+      expect(text).toContain('**Station disclaimers:**');
+      expect(text).toContain('CO-OPS User Services (mailto:tide.predictions@noaa.gov)');
+      expect(text).not.toContain('**Datum epoch:**');
+      expect(callsTo(http, 'station')).toHaveLength(1);
+    });
+
+    it('returns TCOON caution and datum_epoch on 8775241 MLLW', async () => {
+      installStationHttp({ '8775241': ARANSAS_8775241 });
+      const result = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8775241',
+        datum: 'MLLW',
+        ...DAY,
+      });
+      const structured = result.structuredContent as {
+        datum_epoch?: string;
+        station_disclaimers?: string[];
+      };
+
+      expect(structured.datum_epoch).toBe('1983-2001');
+      expect(structured.station_disclaimers).toHaveLength(1);
+      expect(structured.station_disclaimers?.[0]).toContain(
+        'Texas Coastal Ocean Observation Network (TCOON)',
+      );
+      const text = textOf(result);
+      expect(text).toContain('**Datum epoch:** 1983-2001');
+      expect(text).toContain('Texas Coastal Ocean Observation Network (TCOON)');
+    });
+
+    it('returns epoch on tidal datums for 9447130 and 8761724 and omits it on NAVD and STND', async () => {
+      const http = installStationHttp({
+        '9447130': SEATTLE_9447130,
+        '8761724': GRAND_ISLE_8761724,
+      });
+
+      const seattleMllw = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        datum: 'MLLW',
+        ...DAY,
+      });
+      expect(seattleMllw.structuredContent).toMatchObject({ datum_epoch: '1983-2001' });
+      expect(seattleMllw.structuredContent).not.toHaveProperty('station_disclaimers');
+      expect(textOf(seattleMllw)).toContain('**Datum epoch:** 1983-2001');
+
+      const grandIsle = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8761724',
+        datum: 'MLLW',
+        ...DAY,
+      });
+      expect(grandIsle.structuredContent).toMatchObject({ datum_epoch: '2012-2016' });
+      expect(grandIsle.structuredContent).not.toHaveProperty('station_disclaimers');
+
+      for (const datum of ['NAVD', 'STND'] as const) {
+        const res = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id: '9447130',
+          datum,
+          ...DAY,
+        });
+        expect(res.structuredContent).not.toHaveProperty('datum_epoch');
+        expect(textOf(res)).not.toContain('**Datum epoch:**');
+      }
+
+      // Station 9447130 was fetched once across all three datums; zero extra requests for #76.
+      expect(callsTo(http, 'station')).toHaveLength(2);
+    });
+
+    it('preserves CRD link disclaimer on 9439201, returns datum_epoch on MLLW, and omits datum_epoch on CRD', async () => {
+      installStationHttp({ '9439201': ST_HELENS_9439201_LIVE });
+
+      const mllw = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9439201',
+        datum: 'MLLW',
+        ...DAY,
+      });
+      const mllwStructured = mllw.structuredContent as {
+        datum_epoch?: string;
+        station_disclaimers?: string[];
+      };
+      expect(mllwStructured.datum_epoch).toBe('1983-2001');
+      expect(mllwStructured.station_disclaimers?.[0]).toContain(
+        'Columbia River Datum (CRD) (https://tidesandcurrents.noaa.gov/crd.html)',
+      );
+
+      const crd = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9439201',
+        datum: 'CRD',
+        ...DAY,
+      });
+      const crdStructured = crd.structuredContent as {
+        datum_epoch?: string;
+        station_disclaimers?: string[];
+      };
+      expect(crdStructured).not.toHaveProperty('datum_epoch');
+      expect(crdStructured.station_disclaimers?.[0]).toContain(
+        'Columbia River Datum (CRD) (https://tidesandcurrents.noaa.gov/crd.html)',
+      );
+      expect(textOf(crd)).not.toContain('**Datum epoch:**');
+      expect(textOf(crd)).toContain(
+        'Columbia River Datum (CRD) (https://tidesandcurrents.noaa.gov/crd.html)',
+      );
+    });
+  });
+
+  // --- #77: top ten highest water levels ---
+
+  describe('top ten highest water levels (#77)', () => {
+    const readFixtureText = (name: string) =>
+      readFileSync(new URL(`../../fixtures/coops/${name}`, import.meta.url), 'utf8');
+    const loadFixtureJson = (name: string) => JSON.parse(readFixtureText(name)) as object;
+
+    const DAY = { begin_date: '20251001', end_date: '20251001' };
+
+    const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+      result.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
+
+    function topTenFake(
+      topten: (request: Request, url: URL) => Response | Promise<Response>,
+      options: {
+        data?: (url: URL) => Response;
+        station?: (url: URL) => Response;
+      } = {},
+    ): FetchMockHarness {
+      const http = createFetchMock([
+        {
+          match: (r) => coopsEndpoint(r.url) === 'topten',
+          respond: (r) => topten(r, new URL(r.url)),
+        },
+        {
+          match: (r) => coopsEndpoint(r.url) === 'station',
+          respond: (r) =>
+            options.station
+              ? options.station(new URL(r.url))
+              : Response.json(loadFixtureJson('mdapi-station-9447130.json')),
+        },
+        {
+          match: (r) => coopsEndpoint(r.url) === 'catalog',
+          respond: () => Response.json({ stations: [] }),
+        },
+        {
+          match: (r) => coopsEndpoint(r.url) === 'details',
+          respond: () => new Response(null, { status: 404 }),
+        },
+        {
+          match: (r) => coopsEndpoint(r.url) === 'data',
+          respond: (r) => {
+            const url = new URL(r.url);
+            if (options.data) return options.data(url);
+            if (url.searchParams.get('product') === 'predictions') {
+              return Response.json({ predictions: [] });
+            }
+            return Response.json({
+              metadata: { name: 'Station' },
+              data: [
+                { t: '2025-10-01 00:00', v: '8.200', s: '0.010', f: '0,0,0,0', q: 'v' },
+                { t: '2025-10-01 00:06', v: '8.300', s: '0.010', f: '0,0,0,0', q: 'v' },
+              ],
+            });
+          },
+        },
+      ]);
+      http.install();
+      onTestFinished(() => http.restore());
+      return http;
+    }
+
+    beforeEach(() => {
+      setupCoops();
+    });
+
+    it('advertises include_records as optional boolean with default false in tools/list', () => {
+      const schema = z.toJSONSchema(noaaMarineGetWaterLevel.input, { io: 'input' }) as {
+        properties: Record<string, Record<string, unknown>>;
+        required?: string[];
+      };
+
+      expect(schema.properties.include_records).toMatchObject({
+        type: 'boolean',
+        default: false,
+      });
+      expect(schema.required).not.toContain('include_records');
+      expect(String(schema.properties.include_records?.description)).toContain('GMT');
+      expect(String(schema.properties.include_records?.description)).toContain('00:00');
+    });
+
+    it('makes zero topten requests when include_records is omitted or false, or when water_level fails', async () => {
+      const http = topTenFake(
+        () => new Response(readFixtureText('topten-9447130-english-MLLW.json')),
+      );
+
+      const omitted = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        ...DAY,
+      });
+      const explicitFalse = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        include_records: false,
+        ...DAY,
+      });
+
+      expect(omitted.structuredContent).not.toHaveProperty('highest_water_levels');
+      expect(explicitFalse.structuredContent).not.toHaveProperty('highest_water_levels');
+      expect(omitted.structuredContent).toEqual(explicitFalse.structuredContent);
+      expect(textOf(omitted)).toBe(textOf(explicitFalse));
+      expect(callsTo(http, 'topten')).toHaveLength(0);
+
+      // Failed water_level with include_records: true also makes 0 topten requests
+      http.restore();
+      setupCoops();
+      const failingHttp = topTenFake(
+        () => new Response(readFixtureText('topten-9447130-english-MLLW.json')),
+        {
+          data: (url) =>
+            url.searchParams.get('product') === 'predictions'
+              ? Response.json({ predictions: [] })
+              : Response.json({ metadata: { name: 'Seattle' }, data: [] }),
+        },
+      );
+      const failed = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        include_records: true,
+        ...DAY,
+      });
+      expect(failed.isError).toBe(true);
+      expect(callsTo(failingHttp, 'topten')).toHaveLength(0);
+    });
+
+    it('returns Grand Isle metric MLLW records on both surfaces and preserves shorter lists', async () => {
+      const grandIsleStation = loadFixtureJson('mdapi-station-8761724.json');
+      const fullPayload = readFixtureText('topten-8761724-metric-MLLW.json');
+      topTenFake(() => new Response(fullPayload), {
+        station: () => Response.json(grandIsleStation),
+      });
+
+      const result = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8761724',
+        datum: 'MLLW',
+        units: 'metric',
+        include_records: true,
+        ...DAY,
+      });
+      const structured = result.structuredContent as {
+        highest_water_levels?: Record<string, unknown>[];
+      };
+
+      expect(result.isError).toBeFalsy();
+      expect(structured.highest_water_levels).toHaveLength(10);
+      expect(structured.highest_water_levels?.[0]).toEqual({
+        date: '1965-09-09',
+        time: '00:00',
+        value: 1.874,
+        event: 'Hurricane Betsy',
+        source: 'Inferred Water Level',
+      });
+      const text = textOf(result);
+      expect(text).toContain('**Highest Water Levels** (10 records, times GMT):');
+      expect(text).toContain(
+        '1. 1965-09-09 00:00 GMT: 1.874 m · Hurricane Betsy (Inferred Water Level)',
+      );
+
+      // Shorter list (<10 rows) stays intact
+      setupCoops();
+      const parsed = JSON.parse(fullPayload) as { topTenWaterLevels: unknown[]; units: string };
+      topTenFake(
+        () =>
+          Response.json({
+            units: parsed.units,
+            topTenWaterLevels: parsed.topTenWaterLevels.slice(0, 3),
+            self: null,
+          }),
+        { station: () => Response.json(grandIsleStation) },
+      );
+      const shortRes = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '8761724',
+        datum: 'MLLW',
+        units: 'metric',
+        include_records: true,
+        ...DAY,
+      });
+      expect(
+        (shortRes.structuredContent as { highest_water_levels?: unknown[] }).highest_water_levels,
+      ).toHaveLength(3);
+    });
+
+    it.each([
+      ['9447130', 'MLLW', 'topten-9447130-english-MLLW.json', 15.12, '2022-12-27'],
+      ['9447130', 'NAVD', 'topten-9447130-english-NAVD.json', 12.77, '2022-12-27'],
+      ['9447130', 'STND', 'topten-9447130-english-STND.json', 23.06, '2022-12-27'],
+      ['8665530', 'MLLW', 'topten-8665530-english-MLLW.json', 12.52, '1989-09-22'],
+      ['9063020', 'IGLD', 'topten-9063020-english-IGLD.json', 580.35, '2020-11-15'],
+      ['9063020', 'LWD', 'topten-9063020-english-LWD.json', 11.12, '2020-11-15'],
+    ] as const)(
+      'returns verified top-ten records for %s on %s',
+      async (station_id, datum, fixture, expectedValue, expectedDate) => {
+        topTenFake(() => new Response(readFixtureText(fixture)), {
+          station: () =>
+            Response.json({
+              count: 1,
+              units: null,
+              stations: [
+                {
+                  id: station_id,
+                  greatlakes: station_id === '9063020',
+                  floodlevels: null,
+                  datums: { units: 'meters', datums: [] },
+                },
+              ],
+            }),
+        });
+
+        const result = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id,
+          datum,
+          units: 'english',
+          include_records: true,
+          ...DAY,
+        });
+        const entries = (
+          result.structuredContent as {
+            highest_water_levels?: { date: string; source?: string; value: number }[];
+          }
+        ).highest_water_levels;
+
+        expect(entries?.[0]).toMatchObject({ date: expectedDate, value: expectedValue });
+        if (station_id === '8665530') {
+          expect(entries?.[1]).toMatchObject({ date: '1940-08-11', source: 'High Water Mark' });
+          expect(textOf(result)).toContain('High Water Mark');
+        }
+      },
+    );
+
+    it('emits distinct notices for unsupported datum (CRD), mismatch (IGLD substitution / units / station), empty list, failed read, and 403 throttle', async () => {
+      // 1. Unsupported datum: 9439201 on CRD (HTTP 200 { errorCode: 400 })
+      topTenFake(() => new Response(readFixtureText('topten-9439201-english-CRD.json')), {
+        station: () => Response.json(loadFixtureJson('mdapi-station-9439201.json')),
+      });
+      const unsupported = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9439201',
+        datum: 'CRD',
+        units: 'english',
+        include_records: true,
+        ...DAY,
+      });
+      const unsupportedStructured = unsupported.structuredContent as {
+        highest_water_levels?: unknown;
+        notice?: string;
+        observations: unknown[];
+      };
+      expect(unsupported.isError).toBeFalsy();
+      expect(unsupportedStructured.observations).toHaveLength(2);
+      expect(unsupportedStructured).not.toHaveProperty('highest_water_levels');
+      expect(unsupportedStructured.notice).toContain('does not support datum CRD');
+      expect(textOf(unsupported)).toContain('does not support datum CRD');
+
+      // 2. Datum mismatch: silent IGLD substitution for MLLW on 9063020
+      setupCoops();
+      topTenFake(() => new Response(readFixtureText('topten-9063020-english-MLLW.json')), {
+        station: () =>
+          Response.json({
+            count: 1,
+            units: null,
+            stations: [
+              {
+                id: '9063020',
+                greatlakes: true,
+                floodlevels: null,
+                datums: { units: 'meters', datums: [] },
+              },
+            ],
+          }),
+      });
+      const datumMismatch = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9063020',
+        datum: 'MLLW',
+        units: 'english',
+        include_records: true,
+        ...DAY,
+      });
+      expect(datumMismatch.structuredContent).not.toHaveProperty('highest_water_levels');
+      expect(String((datumMismatch.structuredContent as { notice?: string }).notice)).toContain(
+        'on datum IGLD instead of requested MLLW',
+      );
+
+      // 3. Unit mismatch (feet returned for metric)
+      setupCoops();
+      topTenFake(() => new Response(readFixtureText('topten-9447130-english-MLLW.json')));
+      const unitMismatch = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        datum: 'MLLW',
+        units: 'metric',
+        include_records: true,
+        ...DAY,
+      });
+      expect(unitMismatch.structuredContent).not.toHaveProperty('highest_water_levels');
+      expect(String((unitMismatch.structuredContent as { notice?: string }).notice)).toContain(
+        'in units feet instead of requested meters',
+      );
+
+      // 4. Empty list (9410678)
+      setupCoops();
+      topTenFake(() => new Response(readFixtureText('topten-9410678-english-MLLW.json')), {
+        station: () => Response.json(LONG_BEACH_9410678),
+      });
+      const empty = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9410678',
+        datum: 'MLLW',
+        units: 'english',
+        include_records: true,
+        ...DAY,
+      });
+      expect(empty.structuredContent).not.toHaveProperty('highest_water_levels');
+      expect(String((empty.structuredContent as { notice?: string }).notice)).toContain(
+        'publishes no top-ten highest water levels for station 9410678',
+      );
+
+      // 5. Failed read (5xx, HTML, invalid JSON)
+      for (const respond of [
+        () => new Response('down', { status: 503 }),
+        () => new Response('<!DOCTYPE html><html><body>down</body></html>'),
+        () => new Response('<<invalid json>>'),
+      ]) {
+        setupCoops();
+        topTenFake(respond);
+        const failed = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id: '9447130',
+          include_records: true,
+          ...DAY,
+        });
+        const notice = String((failed.structuredContent as { notice?: string }).notice);
+        expect(failed.structuredContent).not.toHaveProperty('highest_water_levels');
+        expect(notice).toContain(
+          'The historical highest-water-levels read for station 9447130 failed',
+        );
+        expect(notice).toContain('Retry to obtain the highest water levels.');
+      }
+
+      // 6. HTTP 403 throttle wait wording
+      setupCoops();
+      topTenFake(() => new Response('{"message":"Forbidden"}', { status: 403 }));
+      const throttled = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        include_records: true,
+        ...DAY,
+      });
+      const throttleNotice = String((throttled.structuredContent as { notice?: string }).notice);
+      expect(throttled.structuredContent).not.toHaveProperty('highest_water_levels');
+      expect(throttleNotice).toContain(
+        'The historical highest-water-levels read for station 9447130 failed',
+      );
+      expect(throttleNotice).toContain('couple of minutes');
+    });
+
+    it('gives up after 5 seconds on hanging topten read and propagates caller cancellation', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      topTenFake(
+        (request) =>
+          new Promise((_, reject) => {
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+              once: true,
+            });
+          }),
+      );
+
+      const pending = runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        include_records: true,
+        ...DAY,
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const timedOut = await pending;
+      expect(timedOut.isError).toBeFalsy();
+      expect(timedOut.structuredContent).not.toHaveProperty('highest_water_levels');
+      expect(String((timedOut.structuredContent as { notice?: string }).notice)).toContain(
+        'The historical highest-water-levels read for station 9447130 failed',
+      );
+
+      // Caller cancellation propagates as RequestCancelled
+      vi.useRealTimers();
+      setupCoops();
+      const controller = new AbortController();
+      topTenFake((request) => {
+        controller.abort();
+        return new Promise((_, reject) => {
+          const fail = () => reject(request.signal.reason);
+          if (request.signal.aborted) fail();
+          else request.signal.addEventListener('abort', fail, { once: true });
+        });
+      });
+
+      const cancelled = await runToolContract(
+        noaaMarineGetWaterLevel,
+        { station_id: '9447130', include_records: true, ...DAY },
+        { context: { signal: controller.signal } },
+      );
+      expect(cancelled.isError).toBe(true);
+      expect((cancelled.structuredContent as { error?: { code?: number } }).error?.code).toBe(
+        JsonRpcErrorCode.RequestCancelled,
+      );
+    });
+
+    it('reuses one cached topten read across paged calls', async () => {
+      const http = topTenFake(
+        () => new Response(readFixtureText('topten-9447130-english-MLLW.json')),
+      );
+
+      const page1 = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        limit: 1,
+        offset: 0,
+        include_records: true,
+        ...DAY,
+      });
+      const page2 = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        limit: 1,
+        offset: 1,
+        include_records: true,
+        ...DAY,
+      });
+
+      expect(
+        (page1.structuredContent as { highest_water_levels?: unknown[] }).highest_water_levels,
+      ).toHaveLength(10);
+      expect(
+        (page2.structuredContent as { highest_water_levels?: unknown[] }).highest_water_levels,
+      ).toHaveLength(10);
+      expect(callsTo(http, 'topten')).toHaveLength(1);
+      expect(callsTo(http, 'station')).toHaveLength(1);
     });
   });
 });

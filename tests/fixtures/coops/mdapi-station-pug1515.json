@@ -1,0 +1,41 @@
+{
+  "count": 1,
+  "units": null,
+  "stations": [
+    {
+      "project": "Puget Sound 2015 Current Survey",
+      "deployed": "2015-07-27 20:02:00",
+      "retrieved": "2015-09-10 20:46:00",
+      "timezone_offset": "-8",
+      "observedst": true,
+      "project_type": "Survey",
+      "noaachart": null,
+      "deployments": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/PUG1515/deployments.json"
+      },
+      "bins": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/PUG1515/bins.json"
+      },
+      "harmonicConstituents": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/PUG1515/harcon.json"
+      },
+      "height_from_bottom": 5.9,
+      "center_bin_1_dist": 4.22,
+      "id": "PUG1515",
+      "name": "West Point, West of",
+      "lat": 47.662071228027344,
+      "lng": -122.44168090820312,
+      "affiliations": "",
+      "portscode": "",
+      "products": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/PUG1515/products.json"
+      },
+      "disclaimers": null,
+      "notices": null,
+      "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/PUG1515.json",
+      "expand": "deployments,bins,harcon",
+      "tideType": ""
+    }
+  ],
+  "self": null
+}

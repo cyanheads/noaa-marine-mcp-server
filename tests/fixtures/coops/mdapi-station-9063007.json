@@ -1,0 +1,109 @@
+{
+  "count": 1,
+  "units": null,
+  "stations": [
+    {
+      "tidal": false,
+      "greatlakes": true,
+      "shefcode": "NGAN6",
+      "details": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007/details.json"
+      },
+      "sensors": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007/sensors.json"
+      },
+      "floodlevels": {
+        "nos_minor": null,
+        "nos_moderate": null,
+        "nos_major": null,
+        "nws_minor": null,
+        "nws_moderate": null,
+        "nws_major": null,
+        "action": 105.0,
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007/floodlevels.json"
+      },
+      "datums": {
+        "accepted": null,
+        "superseded": null,
+        "epoch": null,
+        "units": "meters",
+        "OrthometricDatum": null,
+        "datums": null,
+        "LAT": null,
+        "LATdate": null,
+        "LATtime": null,
+        "HAT": null,
+        "HATdate": null,
+        "HATtime": null,
+        "min": 95.586,
+        "mindate": "20130216",
+        "mintime": "07:24:00",
+        "max": 104.485,
+        "maxdate": "20191101",
+        "maxtime": "06:12:00",
+        "disclaimers": {
+          "disclaimers": [],
+          "self": null
+        },
+        "DatumAnalysisPeriod": [],
+        "NGSLink": null,
+        "ctrlStation": null,
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007/datums.json"
+      },
+      "supersededdatums": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007/supersededdatums.json"
+      },
+      "harmonicConstituents": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007/harcon.json"
+      },
+      "benchmarks": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007/benchmarks.json"
+      },
+      "tidePredOffsets": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007/tidepredoffsets.json"
+      },
+      "ofsMapOffsets": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007/ofsmapoffsets.json"
+      },
+      "state": "NY",
+      "timezone": "EST",
+      "timezonecorr": -5,
+      "observedst": true,
+      "stormsurge": false,
+      "nearby": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007/nearby.json"
+      },
+      "forecast": false,
+      "outlook": false,
+      "HTFhistorical": false,
+      "HTFmonthly": false,
+      "nonNavigational": false,
+      "inundationdb": true,
+      "id": "9063007",
+      "name": "Ashland Ave",
+      "lat": 43.09992,
+      "lng": -79.05991,
+      "affiliations": "NWLON",
+      "portscode": "gr",
+      "products": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007/products.json"
+      },
+      "disclaimers": {
+        "disclaimers": [
+          {
+            "name": "Niagara",
+            "text": "Water Level data from this station not to be used for navigation.  For more information please contact <a href=\"mailto:tide.predictions@noaa.gov\">CO-OPS User Services</a>."
+          }
+        ],
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007/disclaimers.json"
+      },
+      "notices": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007/notices.json"
+      },
+      "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/9063007.json",
+      "expand": "details,sensors,floodlevels,datums,harcon,tidepredoffsets,ofsmapoffsets,products,disclaimers,notices",
+      "tideType": "Great Lakes"
+    }
+  ],
+  "self": null
+}

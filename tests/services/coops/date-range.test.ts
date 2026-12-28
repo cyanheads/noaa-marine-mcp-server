@@ -6,8 +6,11 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import {
+  autumnDstNotice,
   awaitsVerification,
   beginsAfterStationDate,
+  dstClockChangeDates,
+  isSpringDstSkippedHour,
   type StationClock,
   validateCoopsDateRange,
 } from '@/services/coops/date-range.js';
@@ -277,5 +280,122 @@ describe('beginsAfterStationDate', () => {
         vi.useRealTimers();
       }
     });
+  });
+});
+
+describe('dstClockChangeDates', () => {
+  it.each([
+    [
+      '2024 spring single day (compact)',
+      '20240310',
+      '20240310',
+      { autumn: [], spring: ['2024-03-10'] },
+    ],
+    [
+      '2024 spring single day (hyphenated)',
+      '2024-03-10',
+      '2024-03-10',
+      { autumn: [], spring: ['2024-03-10'] },
+    ],
+    ['2024 autumn single day', '20241103', '20241103', { autumn: ['2024-11-03'], spring: [] }],
+    ['2022 autumn window', '20221105', '20221107', { autumn: ['2022-11-06'], spring: [] }],
+    ['2027 autumn single day', '20271107', '20271107', { autumn: ['2027-11-07'], spring: [] }],
+    [
+      'pre-2007 DST (2005)',
+      '20050101',
+      '20051231',
+      { autumn: ['2005-10-30'], spring: ['2005-04-03'] },
+    ],
+    [
+      '1967 first Uniform Time Act year',
+      '19670101',
+      '19671231',
+      { autumn: ['1967-10-29'], spring: ['1967-04-30'] },
+    ],
+    [
+      '1974 emergency winter DST',
+      '19740101',
+      '19741231',
+      { autumn: ['1974-10-27'], spring: ['1974-01-06'] },
+    ],
+    [
+      '364-day range crossing two autumn dates',
+      '20231105',
+      '20241103',
+      { autumn: ['2023-11-05', '2024-11-03'], spring: ['2024-03-10'] },
+    ],
+    [
+      '364-day range crossing two spring dates',
+      '20240310',
+      '20250309',
+      { autumn: ['2024-11-03'], spring: ['2024-03-10', '2025-03-09'] },
+    ],
+    ['non-DST winter range', '20240101', '20240309', { autumn: [], spring: [] }],
+    ['non-DST summer range', '20240311', '20241102', { autumn: [], spring: [] }],
+    ['pre-1967 range ignored', '19660101', '19661231', { autumn: [], spring: [] }],
+    [
+      'range straddling 1967 skips 1966 autumn',
+      '19661001',
+      '19670501',
+      { autumn: [], spring: ['1967-04-30'] },
+    ],
+    ['reversed range returns empty', '20241110', '20241101', { autumn: [], spring: [] }],
+    ['invalid date returns empty', '20240231', '20241103', { autumn: [], spring: [] }],
+  ] as const)('%s', (_label, begin, end, expected) => {
+    expect(dstClockChangeDates(begin, end)).toEqual(expected);
+  });
+});
+
+describe('isSpringDstSkippedHour', () => {
+  const springDates = new Set(['2024-03-10', '2025-03-09']);
+
+  it.each([
+    ['2024-03-10 02:00', true],
+    ['2024-03-10 02:06', true],
+    ['2024-03-10 02:54', true],
+    ['2024-03-10 02:59', true],
+    ['2024-03-10 02:00:00', true],
+    ['2025-03-09 02:30', true],
+    ['2024-03-10 01:54', false],
+    ['2024-03-10 03:00', false],
+    ['2024-03-10 02:60', false],
+    ['2024-03-11 02:00', false],
+    ['not-a-timestamp', false],
+  ] as const)('classifies %s as %s', (timestamp, expected) => {
+    expect(isSpringDstSkippedHour(timestamp, springDates)).toBe(expected);
+  });
+
+  it('returns false when springDates is empty', () => {
+    expect(isSpringDstSkippedHour('2024-03-10 02:00', new Set())).toBe(false);
+  });
+});
+
+describe('autumnDstNotice', () => {
+  it('writes unconditional wording for observedst: true on single, pair, and triple date lists', () => {
+    const single = autumnDstNotice(['2024-11-03'], true);
+    expect(single).toBe(
+      'This range includes daylight-saving clock-back date 2024-11-03; under time_zone="lst_ldt", CO-OPS omits the first (daylight-time) 01:00 hour from the returned rows. Request time_zone="gmt" for the full 25-hour day.',
+    );
+
+    const pair = autumnDstNotice(['2023-11-05', '2024-11-03'], true);
+    expect(pair).toContain('daylight-saving clock-back dates 2023-11-05 and 2024-11-03');
+    expect(pair).toContain('on each date');
+    expect(pair).toContain('25-hour days');
+
+    const triple = autumnDstNotice(['2022-11-06', '2023-11-05', '2024-11-03'], true);
+    expect(triple).toContain('2022-11-06, 2023-11-05, and 2024-11-03');
+  });
+
+  it('writes conditional wording when observedst is null', () => {
+    const notice = autumnDstNotice(['2024-11-03'], null);
+    expect(notice).toBe(
+      'This range includes daylight-saving clock-back date 2024-11-03; if this station keeps daylight time, CO-OPS omits the first (daylight-time) 01:00 hour from time_zone="lst_ldt" rows. Request time_zone="gmt" for the full 25-hour day.',
+    );
+  });
+
+  it('returns empty string when observedst is false or autumnDates is empty', () => {
+    expect(autumnDstNotice(['2024-11-03'], false)).toBe('');
+    expect(autumnDstNotice([], true)).toBe('');
+    expect(autumnDstNotice([], null)).toBe('');
   });
 });
