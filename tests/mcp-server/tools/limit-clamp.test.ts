@@ -23,6 +23,7 @@ vi.mock('@cyanheads/mcp-ts-core/utils', async (importOriginal) => ({
 beforeEach(() => {
   vi.resetModules();
   vi.stubEnv('NOAA_CLAMP_LIMITS', undefined);
+  vi.stubEnv('NOAA_CONDITIONS_LEGACY_CAP', undefined);
   counter.add.mockReset();
   counterNames.length = 0;
 });
@@ -33,15 +34,16 @@ const emit = (schema: z.ZodType) => z.toJSONSchema(schema, { io: 'input' });
 
 describe('COUNT_LIMITS', () => {
   it('pins the default and cap of every count input', async () => {
-    const { COUNT_LIMITS } = await load();
+    const { CONDITIONS_LEGACY_CAP, COUNT_LIMITS } = await load();
     expect(COUNT_LIMITS).toEqual({
       noaa_marine_find_stations: { default: 20, cap: 200 },
-      noaa_marine_get_conditions: { default: 1, cap: 24 },
+      noaa_marine_get_conditions: { default: 1, cap: 1000 },
       noaa_marine_get_currents: { default: 50, cap: 1000 },
       noaa_marine_get_monthly_means: { default: 24, cap: 1000 },
       noaa_marine_get_tide_predictions: { default: 50, cap: 1000 },
       noaa_marine_get_water_level: { default: 50, cap: 1000 },
     });
+    expect(CONDITIONS_LEGACY_CAP).toBe(24);
   });
 });
 
@@ -205,7 +207,19 @@ describe('getServerConfig .env load', () => {
     expect(getServerConfig()).toEqual({
       applicationId: 'noaa-marine-mcp-server',
       clampLimits: true,
+      conditionsLegacyCap: false,
     });
+  });
+
+  it('applies NOAA_CONDITIONS_LEGACY_CAP set only in .env to the conditions cap', async () => {
+    const loadEnvFile = vi.spyOn(process, 'loadEnvFile').mockImplementation(() => {
+      process.env.NOAA_CONDITIONS_LEGACY_CAP = 'true';
+      process.env.NOAA_CLAMP_LIMITS = 'false';
+    });
+    const { limitSchema } = await load();
+    const schema = limitSchema('noaa_marine_get_conditions', 'Rows.');
+    expect(emit(schema)).toMatchObject({ type: 'integer', maximum: 24, default: 1 });
+    expect(loadEnvFile).toHaveBeenCalledOnce();
   });
 
   it('fails as a configuration error when .env exists but cannot be read', async () => {
@@ -214,6 +228,93 @@ describe('getServerConfig .env load', () => {
     });
     const { getServerConfig } = await import('@/config/server-config.js');
     expect(() => getServerConfig()).toThrow('Failed to load .env from the working directory.');
+  });
+});
+
+describe('NOAA_CONDITIONS_LEGACY_CAP', () => {
+  it.each([undefined, '', 'false'])(
+    'keeps the 1,000-row conditions cap when NOAA_CONDITIONS_LEGACY_CAP=%j',
+    async (v) => {
+      vi.stubEnv('NOAA_CONDITIONS_LEGACY_CAP', v);
+      const { activeCap, clampLimit, limitSchema } = await load();
+      const ctx = createMockContext();
+      expect(activeCap('noaa_marine_get_conditions')).toBe(1000);
+      expect(clampLimit('noaa_marine_get_conditions', 1000, ctx)).toEqual({ applied: 1000 });
+      expect(clampLimit('noaa_marine_get_conditions', 1001, ctx)).toEqual({
+        applied: 1000,
+        notice: 'Requested limit 1001; applied limit 1000, the per-call cap.',
+      });
+      const schema = limitSchema('noaa_marine_get_conditions', 'Rows.');
+      expect(schema.description).toBe(
+        'Rows. Default 1; a larger value returns at most 1,000 and says so.',
+      );
+      expect(emit(schema)).not.toHaveProperty('maximum');
+    },
+  );
+
+  it('restores the 24-row cap for get_conditions only while clamping is on', async () => {
+    vi.stubEnv('NOAA_CONDITIONS_LEGACY_CAP', 'true');
+    const { activeCap, clampLimit, limitSchema } = await load();
+    const ctx = createMockContext();
+    expect(activeCap('noaa_marine_get_conditions')).toBe(24);
+    expect(activeCap('noaa_marine_get_water_level')).toBe(1000);
+    expect(activeCap('noaa_marine_find_stations')).toBe(200);
+
+    expect(clampLimit('noaa_marine_get_conditions', 24, ctx)).toEqual({ applied: 24 });
+    expect(clampLimit('noaa_marine_get_conditions', 25, ctx)).toEqual({
+      applied: 24,
+      notice: 'Requested limit 25; applied limit 24, the per-call cap.',
+    });
+    expect(counter.add).toHaveBeenCalledExactlyOnceWith(1, {
+      [ATTR_MCP_TOOL_NAME]: 'noaa_marine_get_conditions',
+    });
+
+    const schema = limitSchema('noaa_marine_get_conditions', 'Rows.');
+    expect(schema.parse(25)).toBe(25);
+    expect(schema.description).toBe(
+      'Rows. Default 1; a larger value returns at most 24 and says so.',
+    );
+    expect(emit(schema)).not.toHaveProperty('maximum');
+  });
+
+  it('enforces maximum 24 for get_conditions when paired with NOAA_CLAMP_LIMITS=false', async () => {
+    vi.stubEnv('NOAA_CONDITIONS_LEGACY_CAP', 'true');
+    vi.stubEnv('NOAA_CLAMP_LIMITS', 'false');
+    const { limitSchema } = await load();
+    const schema = limitSchema('noaa_marine_get_conditions', 'Rows.');
+    expect(schema.parse(24)).toBe(24);
+    expect(schema.safeParse(25).success).toBe(false);
+    expect(emit(schema)).toMatchObject({ type: 'integer', minimum: 1, maximum: 24, default: 1 });
+    expect(schema.description).toBe('Rows. Default 1; at most 24.');
+
+    // Other tools stay on their own caps.
+    const series = limitSchema('noaa_marine_get_tide_predictions', 'Rows.');
+    expect(emit(series)).toMatchObject({ type: 'integer', maximum: 1000 });
+  });
+
+  it('enforces maximum 1,000 for get_conditions when NOAA_CLAMP_LIMITS=false alone', async () => {
+    vi.stubEnv('NOAA_CLAMP_LIMITS', 'false');
+    const { limitSchema } = await load();
+    const schema = limitSchema('noaa_marine_get_conditions', 'Rows.');
+    expect(schema.parse(1000)).toBe(1000);
+    expect(schema.safeParse(1001).success).toBe(false);
+    expect(emit(schema)).toMatchObject({ type: 'integer', minimum: 1, maximum: 1000, default: 1 });
+    expect(schema.description).toBe('Rows. Default 1; at most 1,000.');
+  });
+
+  it('reads NOAA_CONDITIONS_LEGACY_CAP lazily, not when limitSchema is built', async () => {
+    const { limitSchema } = await load();
+    const schema = limitSchema('noaa_marine_get_conditions', 'Rows.');
+    vi.stubEnv('NOAA_CONDITIONS_LEGACY_CAP', 'true');
+    vi.stubEnv('NOAA_CLAMP_LIMITS', 'false');
+    expect(schema.description).toBe('Rows. Default 1; at most 24.');
+    expect(schema.safeParse(25).success).toBe(false);
+  });
+
+  it('rejects an unparseable NOAA_CONDITIONS_LEGACY_CAP rather than silently defaulting', async () => {
+    vi.stubEnv('NOAA_CONDITIONS_LEGACY_CAP', 'maybe');
+    const { getServerConfig } = await import('@/config/server-config.js');
+    expect(() => getServerConfig()).toThrow(/NOAA_CONDITIONS_LEGACY_CAP/);
   });
 });
 

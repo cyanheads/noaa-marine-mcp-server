@@ -248,12 +248,13 @@ export class NdbcService {
 
   /**
    * Fetch the most recent observation for a buoy from the realtime2 text feed, carrying up to
-   * `rowCount` of the file's newest rows as `recentRows` — read from the same download.
+   * `rowCount` raw rows starting at `offset` as `recentRows` — read from the same download.
    */
   async fetchObservation(
     stationId: string,
     ctx: Context,
     rowCount: number,
+    offset = 0,
   ): Promise<NdbcObservation> {
     return await withRetry(
       async () => {
@@ -267,7 +268,7 @@ export class NdbcService {
           throw serviceUnavailable('NDBC realtime endpoint returned HTML — likely rate-limited.');
         }
 
-        return this.parseRealtimeText(text, stationId, rowCount);
+        return this.parseRealtimeText(text, stationId, rowCount, offset);
       },
       {
         operation: `NdbcService.fetchObservation(${stationId})`,
@@ -561,12 +562,15 @@ export class NdbcService {
    * The scan is reverse-chronological and stops at the first row past the window, so a
    * multi-thousand-row file is never walked end to end.
    *
-   * `recentRows` holds the newest `rowCount` timestamped rows from the newest one down, each
-   * read off its own row alone and unbounded by the window. A row whose time columns are
-   * malformed is skipped there exactly as the newest-row search skips it, and the walk stops at
-   * the first timestamped row past `rowCount`, which sets `hasOlderRows`.
+   * `recentRows` holds up to `rowCount` valid timestamped rows starting at `offset`, newest first,
+   * each read off its own row alone and unbounded by the look-back window. A row whose time columns
+   * are malformed is skipped and uncounted. For the unpaged default (`rowCount === 1 && offset === 0`)
+   * the walk stops as soon as the 90-minute window closes and at least one older valid row is seen,
+   * never scanning the rest of a multi-thousand-row file. When paged (`rowCount > 1 || offset > 0`)
+   * a single timestamp pass counts every valid row (`rowsMatched`) while decoding sensor values only
+   * for the 90-minute window and `[offset, offset + rowCount)`.
    */
-  parseRealtimeText(text: string, stationId: string, rowCount = 1): NdbcObservation {
+  parseRealtimeText(text: string, stationId: string, rowCount = 1, offset = 0): NdbcObservation {
     const lines = text
       .split('\n')
       .map((l) => l.trim())
@@ -593,14 +597,23 @@ export class NdbcService {
 
     // NDBC's header writes lowercase `mm` for minutes; after uppercasing, 'MM' names both
     // the month column and the minute column, so minutes resolve through lastIndexOf.
+    const columnIndex = new Map<string, number>();
+    for (const [idx, col] of columns.entries()) {
+      if (!columnIndex.has(col)) columnIndex.set(col, idx);
+    }
+    const yyIdx = columnIndex.get('YY') ?? -1;
+    const moIdx = columnIndex.get('MM') ?? -1;
+    const ddIdx = columnIndex.get('DD') ?? -1;
+    const hhIdx = columnIndex.get('HH') ?? -1;
     const minuteIdx = columns.lastIndexOf('MM');
+
     const cell = (values: string[], idx: number): string | null => {
       if (idx < 0 || idx >= values.length) return null;
       const v = values[idx];
       return v === 'MM' || v === undefined ? null : v;
     };
     const column = (values: string[], col: string): string | null =>
-      cell(values, columns.indexOf(col));
+      cell(values, columnIndex.get(col) ?? -1);
     const numberAt = (values: string[], col: string): number | null => {
       const raw = column(values, col);
       if (raw === null) return null;
@@ -609,51 +622,93 @@ export class NdbcService {
     };
     const rowTimeOf = (values: string[]): NdbcRowTime | null =>
       parseRowTime(
-        column(values, 'YY'),
-        column(values, 'MM'),
-        column(values, 'DD'),
-        column(values, 'HH'),
+        cell(values, yyIdx),
+        cell(values, moIdx),
+        cell(values, ddIdx),
+        cell(values, hhIdx),
         cell(values, minuteIdx),
       );
 
-    // Rows are reverse-chronological. A row whose time columns do not form a real date is
-    // skipped rather than timestamped with the current time — never fatal and never a stop,
-    // since ending a walk on one would hide every older row behind it.
-    function* timestampedRows(from: number) {
-      for (const [offset, line] of dataLines.slice(from).entries()) {
-        const values = line.split(/\s+/);
-        const time = rowTimeOf(values);
-        if (time) yield { index: from + offset, time, values };
+    // Rows are reverse-chronological. Find the newest row whose time columns form a real date;
+    // a malformed row is skipped rather than fatal or a stop.
+    let newestIndex = -1;
+    let newestTime: NdbcRowTime | null = null;
+    let newestValues: string[] | null = null;
+    for (const [i, line] of dataLines.entries()) {
+      const values = line.split(/\s+/);
+      const time = rowTimeOf(values);
+      if (time) {
+        newestIndex = i;
+        newestTime = time;
+        newestValues = values;
+        break;
       }
     }
-
-    // The newest row with a real date anchors the observation.
-    const newest = timestampedRows(0).next().value;
-    if (!newest) {
+    if (!newestTime || !newestValues) {
       throw serviceUnavailable(
         `NDBC realtime file for ${stationId} carries no row with a valid observation timestamp — every row's time columns are malformed upstream.`,
         { stationId },
       );
     }
 
-    const windowStart = newest.time.epochMs - GROUP_LOOKBACK_MS;
+    const paged = rowCount > 1 || offset > 0;
+    const windowStart = newestTime.epochMs - GROUP_LOOKBACK_MS;
     const resolved = new Map<NdbcColumnGroup, { time: NdbcRowTime; values: string[] }>();
     const pending = new Set(Object.keys(COLUMN_GROUPS) as NdbcColumnGroup[]);
+    const recentRows: NdbcObservationRow[] = [];
+    let windowOpen = true;
+    let validRowCount = 0;
+    let hasOlderRows = false;
 
-    for (const { time, values } of timestampedRows(newest.index)) {
-      if (pending.size === 0 || time.epochMs < windowStart) break;
-      for (const group of [...pending]) {
-        if (COLUMN_GROUPS[group].some((col) => column(values, col) !== null)) {
-          resolved.set(group, { time, values });
-          pending.delete(group);
+    for (let i = newestIndex; i < dataLines.length; i++) {
+      let values: string[];
+      let time: NdbcRowTime | null;
+      if (i === newestIndex) {
+        values = newestValues;
+        time = newestTime;
+      } else {
+        const line = dataLines[i];
+        if (line === undefined) continue;
+        values = line.split(/\s+/);
+        time = rowTimeOf(values);
+        if (!time) continue;
+      }
+
+      const rowIndex = validRowCount;
+      validRowCount += 1;
+
+      if (windowOpen) {
+        if (time.epochMs < windowStart) {
+          windowOpen = false;
+        } else {
+          for (const group of [...pending]) {
+            if (COLUMN_GROUPS[group].some((col) => column(values, col) !== null)) {
+              resolved.set(group, { time, values });
+              pending.delete(group);
+            }
+          }
+          if (pending.size === 0) windowOpen = false;
         }
       }
+
+      if (rowIndex >= offset && recentRows.length < rowCount) {
+        recentRows.push({
+          observedAt: time.iso,
+          ...sensorValues((_, col) => numberAt(values, col)),
+        });
+      } else if (!paged && rowIndex >= 1) {
+        hasOlderRows = true;
+      }
+
+      // Unpaged single-row reads stop once the look-back window closes and an older valid row
+      // has been seen, preserving O(window) work on multi-thousand-row files.
+      if (!paged && !windowOpen && hasOlderRows) break;
     }
 
     // Every block that came from an older row, so a caller is never left reading a value as
     // though it were measured at observedAt. Sorted by block name to keep the list stable.
     const staleGroups: NdbcStaleGroup[] = [...resolved]
-      .filter(([, row]) => row.time.epochMs < newest.time.epochMs)
+      .filter(([, row]) => row.time.epochMs < newestTime.epochMs)
       .map(([group, row]) => ({ group, observedAt: row.time.iso }))
       .sort((a, b) => a.group.localeCompare(b.group));
 
@@ -684,24 +739,15 @@ export class NdbcService {
       );
     }
 
-    // The walk ends at the first timestamped row past `rowCount`, which only says one exists.
-    const recentRows: NdbcObservationRow[] = [];
-    let hasOlderRows = false;
-    for (const { time, values } of timestampedRows(newest.index)) {
-      if (recentRows.length === rowCount) {
-        hasOlderRows = true;
-        break;
-      }
-      recentRows.push({
-        observedAt: time.iso,
-        ...sensorValues((_, col) => numberAt(values, col)),
-      });
+    if (paged) {
+      hasOlderRows = recentRows.length > 0 && offset + recentRows.length < validRowCount;
     }
 
     return {
-      observedAt: newest.time.iso,
+      observedAt: newestTime.iso,
       hasOlderRows,
       recentRows,
+      ...(paged && { rowsMatched: validRowCount }),
       staleGroups,
       wavesObservedAt: resolved.get('wave')?.time.iso ?? null,
       ...sensors,

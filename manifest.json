@@ -20,7 +20,8 @@
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
         "NODE_ENV": "production",
-        "NOAA_CLAMP_LIMITS": "${user_config.NOAA_CLAMP_LIMITS}"
+        "NOAA_CLAMP_LIMITS": "${user_config.NOAA_CLAMP_LIMITS}",
+        "NOAA_CONDITIONS_LEGACY_CAP": "${user_config.NOAA_CONDITIONS_LEGACY_CAP}"
       }
     }
   },
@@ -33,7 +34,14 @@
     "NOAA_CLAMP_LIMITS": {
       "type": "string",
       "title": "Clamp limits",
-      "description": "Clamp a limit above its cap (1,000 series rows, 200 stations, 24 conditions rows) to the cap with a notice. Set false to advertise and enforce each cap as a schema maximum instead. Leave blank for true.",
+      "description": "Clamp a limit above its cap (1,000 series and conditions rows, 200 stations; or 24 conditions rows when NOAA_CONDITIONS_LEGACY_CAP=true) to the cap with a notice. Set false to advertise and enforce each cap as a schema maximum instead. Leave blank for true.",
+      "default": "",
+      "required": false
+    },
+    "NOAA_CONDITIONS_LEGACY_CAP": {
+      "type": "string",
+      "title": "Conditions legacy cap",
+      "description": "Restore the legacy 24-row cap on noaa_marine_get_conditions instead of the default 1,000-row cap, independently of NOAA_CLAMP_LIMITS. Leave blank for false.",
       "default": "",
       "required": false
     }

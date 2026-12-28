@@ -3,6 +3,7 @@
  * @module tests/services/ndbc/ndbc-service.test
  */
 
+import { readFileSync } from 'node:fs';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { NdbcService } from '@/services/ndbc/ndbc-service.js';
@@ -648,6 +649,146 @@ describe('NdbcService.parseRealtimeText recent rows', () => {
     let thrown: unknown;
     try {
       svc.parseRealtimeText(text, 'OFFLINE67', 24);
+    } catch (err) {
+      thrown = err;
+    }
+    expect((thrown as { code?: number }).code).toBe(JsonRpcErrorCode.NotFound);
+    expect((thrown as { data?: { reason?: string } }).data?.reason).toBe('no_sensor_data');
+  });
+
+  // --- #74: single-pass paging with offset, rowsMatched, and preserved unpaged early-stop ---
+
+  it('omits rowsMatched on the unpaged default read without walking past the 90-minute window', () => {
+    const rows = [makeRow(timeAt(0), NO_WAVES)];
+    for (let m = 10; m <= 80; m += 10) rows.push(makeRow(timeAt(m), NO_WAVES));
+    rows.push(makeRow(timeAt(95), NO_WAVES));
+    // Trap row below the 90-minute stop with a timestamp inside the window.
+    rows.push(makeRow(timeAt(30), { WVHT: '2.5', DPD: '12', APD: '8.0', MWD: '270' }));
+
+    const obs = svc.parseRealtimeText(file(rows), 'BOUNDARY74', 1, 0);
+
+    expect(obs.waveHeightM).toBeNull();
+    expect(obs.wavesObservedAt).toBeNull();
+    expect(obs.recentRows).toHaveLength(1);
+    expect(obs.hasOlderRows).toBe(true);
+    expect(obs.rowsMatched).toBeUndefined();
+  });
+
+  it('pages the captured 300-row 46042 file with limit 144 and offset 144 without duplicating or dropping rows', () => {
+    const text = readFileSync(new URL('../../fixtures/ndbc/46042.txt', import.meta.url), 'utf8');
+
+    const page1 = svc.parseRealtimeText(text, '46042', 144, 0);
+    const page2 = svc.parseRealtimeText(text, '46042', 144, 144);
+    const page3 = svc.parseRealtimeText(text, '46042', 144, 288);
+
+    expect(page1.rowsMatched).toBe(300);
+    expect(page1.recentRows).toHaveLength(144);
+    expect(page1.hasOlderRows).toBe(true);
+    expect(page1.recentRows[0]!.observedAt).toBe('2026-12-28T18:10:00Z');
+    expect(page1.recentRows[143]!.observedAt).toBe('2026-12-27T18:20:00Z');
+
+    expect(page2.rowsMatched).toBe(300);
+    expect(page2.recentRows).toHaveLength(144);
+    expect(page2.hasOlderRows).toBe(true);
+    expect(page2.recentRows[0]!.observedAt).toBe('2026-12-27T18:10:00Z');
+    // Top-level fields stay anchored to the newest 90-minute window on every page.
+    expect(page2.observedAt).toBe('2026-12-28T18:10:00Z');
+    expect(page2.waveHeightM).toBe(2.7);
+    expect(page2.wavesObservedAt).toBe('2026-12-28T17:50:00Z');
+
+    expect(page3.rowsMatched).toBe(300);
+    expect(page3.recentRows).toHaveLength(12);
+    expect(page3.hasOlderRows).toBe(false);
+    expect(page3.recentRows[11]!.observedAt).toBe('2026-12-26T16:10:00Z');
+
+    const allTimestamps = [...page1.recentRows, ...page2.recentRows, ...page3.recentRows].map(
+      (r) => r.observedAt,
+    );
+    expect(allTimestamps).toHaveLength(300);
+    expect(new Set(allTimestamps).size).toBe(300);
+  });
+
+  it('skips malformed-timestamp rows uncounted across offset page boundaries', () => {
+    const text = file([
+      makeRow('2026 12 MM 05 20'),
+      makeRow(timeAt(0)),
+      makeRow('2026 12 05 25 00'),
+      makeRow(timeAt(10)),
+      makeRow('MM 12 05 04 55'),
+      makeRow(timeAt(20)),
+      makeRow(timeAt(30)),
+      makeRow('2026 02 31 04 35'),
+      makeRow(timeAt(40)),
+    ]);
+
+    const first = svc.parseRealtimeText(text, 'MALF74', 2, 0);
+    expect(first.rowsMatched).toBe(5);
+    expect(first.recentRows.map((r) => r.observedAt)).toEqual([isoAt(0), isoAt(10)]);
+    expect(first.hasOlderRows).toBe(true);
+
+    const second = svc.parseRealtimeText(text, 'MALF74', 2, 2);
+    expect(second.rowsMatched).toBe(5);
+    expect(second.recentRows.map((r) => r.observedAt)).toEqual([isoAt(20), isoAt(30)]);
+    expect(second.hasOlderRows).toBe(true);
+
+    const third = svc.parseRealtimeText(text, 'MALF74', 2, 4);
+    expect(third.rowsMatched).toBe(5);
+    expect(third.recentRows.map((r) => r.observedAt)).toEqual([isoAt(40)]);
+    expect(third.hasOlderRows).toBe(false);
+  });
+
+  it('returns one older row and rowsMatched when offset > 0 with rowCount 1', () => {
+    const text = file(LIVE_46042);
+
+    const middle = svc.parseRealtimeText(text, '46042', 1, 2);
+    expect(middle.rowsMatched).toBe(4);
+    expect(middle.recentRows.map((r) => r.observedAt)).toEqual([isoAt(20)]);
+    expect(middle.hasOlderRows).toBe(true);
+    expect(middle.observedAt).toBe(isoAt(0));
+
+    const last = svc.parseRealtimeText(text, '46042', 1, 3);
+    expect(last.rowsMatched).toBe(4);
+    expect(last.recentRows.map((r) => r.observedAt)).toEqual([isoAt(30)]);
+    expect(last.hasOlderRows).toBe(false);
+  });
+
+  it.each([4, 10, 1e20])(
+    'returns an empty page with hasOlderRows false when offset %d is at or past rowsMatched',
+    (offset) => {
+      const obs = svc.parseRealtimeText(file(LIVE_46042), '46042', 10, offset);
+
+      expect(obs.rowsMatched).toBe(4);
+      expect(obs.recentRows).toEqual([]);
+      expect(obs.hasOlderRows).toBe(false);
+      // Top-level observation still comes from the newest 90-minute window.
+      expect(obs.observedAt).toBe(isoAt(0));
+      expect(obs.waveHeightM).toBe(4.2);
+    },
+  );
+
+  it('still stops window resolution at the 90-minute boundary while counting rows in paged mode', () => {
+    const rows = [makeRow(timeAt(0), NO_WAVES)];
+    for (let m = 10; m <= 80; m += 10) rows.push(makeRow(timeAt(m), NO_WAVES));
+    rows.push(makeRow(timeAt(95), NO_WAVES));
+    rows.push(makeRow(timeAt(30), { WVHT: '2.5', DPD: '12', APD: '8.0', MWD: '270' }));
+
+    const obs = svc.parseRealtimeText(file(rows), 'BOUNDARY_PAGED', 5, 0);
+
+    expect(obs.rowsMatched).toBe(rows.length);
+    expect(obs.waveHeightM).toBeNull();
+    expect(obs.wavesObservedAt).toBeNull();
+  });
+
+  it('still raises no_sensor_data when offset > 0 points at a populated row outside the 90-minute window', () => {
+    const text = file([
+      makeRow(timeAt(0), ALL_MM),
+      makeRow(timeAt(10), ALL_MM),
+      makeRow(timeAt(120)),
+    ]);
+
+    let thrown: unknown;
+    try {
+      svc.parseRealtimeText(text, 'OFFLINE74', 1, 2);
     } catch (err) {
       thrown = err;
     }

@@ -18,6 +18,12 @@ const ServerConfigSchema = z.object({
     .describe(
       'Clamp a count input above its cap to the cap, with a notice. False advertises and enforces each cap as a schema maximum instead.',
     ),
+  conditionsLegacyCap: z
+    .stringbool()
+    .default(false)
+    .describe(
+      'Restore the legacy 24-row cap on noaa_marine_get_conditions instead of the default 1,000-row cap, independently of NOAA_CLAMP_LIMITS.',
+    ),
 });
 
 export type ServerConfig = z.infer<typeof ServerConfigSchema>;
@@ -50,6 +56,7 @@ export function getServerConfig(): ServerConfig {
   _config = parseEnvConfig(ServerConfigSchema, {
     applicationId: 'NOAA_APPLICATION_ID',
     clampLimits: 'NOAA_CLAMP_LIMITS',
+    conditionsLegacyCap: 'NOAA_CONDITIONS_LEGACY_CAP',
   });
   return _config;
 }

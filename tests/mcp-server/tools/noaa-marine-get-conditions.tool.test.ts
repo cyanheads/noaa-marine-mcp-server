@@ -3,6 +3,7 @@
  * @module tests/mcp-server/tools/noaa-marine-get-conditions.tool.test
  */
 
+import { readFileSync } from 'node:fs';
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
@@ -114,6 +115,8 @@ function setupNdbc() {
 
 const CATALOG_URL = 'https://www.ndbc.noaa.gov/activestations.xml';
 const realtimeUrl = (id: string) => `https://www.ndbc.noaa.gov/data/realtime2/${id}.txt`;
+const ndbcFixture = (name: string) =>
+  readFileSync(new URL(`../../fixtures/ndbc/${name}`, import.meta.url), 'utf8');
 
 const RT_HEADER =
   '#YY  MM DD hh mm WDIR WSPD GST  WVHT   DPD   APD MWD   PRES  ATMP  WTMP  DEWP  VIS PTDY  TIDE\n' +
@@ -782,13 +785,17 @@ describe('noaaMarineGetConditions', () => {
         water_temp_c: 18.8,
         wave_height_m: null,
       });
-      expect(structured.notice).toBe('CO-OPS station 8654467 read through its NDBC relay HCGN7.');
+      expect(structured.notice).toBe(
+        'CO-OPS station 8654467 read through its NDBC relay HCGN7. This station reported no wave height. Moored buoys usually do: search noaa_marine_find_stations with source="ndbc" and types=["buoy"], and choose a row whose capabilities include met.',
+      );
       expect(noaaMarineGetConditions.output.safeParse(structured).success).toBe(true);
 
       const text = textOf(result);
       expect(text).toContain('(HCGN7)');
       expect(text).toContain('**CO-OPS station:** 8654467');
-      expect(text).toContain('CO-OPS station 8654467 read through its NDBC relay HCGN7.');
+      expect(text).toContain(
+        'CO-OPS station 8654467 read through its NDBC relay HCGN7. This station reported no wave height. Moored buoys usually do: search noaa_marine_find_stations with source="ndbc" and types=["buoy"], and choose a row whose capabilities include met.',
+      );
       expect(text).toContain('**Location:** 35.209, -75.704');
     });
 
@@ -1053,13 +1060,24 @@ describe('noaaMarineGetConditions', () => {
         wave_height_m: 4.2,
         waves_observed_at: '2026-12-05T04:50:00Z',
         wind_speed_ms: 9,
+        rows_matched: 30,
+        rows_returned: 3,
+        page_offset: 0,
+        truncated: true,
+        next_offset: 3,
       });
-      expect(structured.notice).toBeUndefined();
-      expect(structured.truncated).toBe(true);
+      const expectedNotice =
+        'This page carries rows 1–3 of 30 in the realtime file (newest first). Call again with offset=3 for older rows; new rows prepend at offset 0 as NDBC updates, so deduplicate stitched pages on observed_at.';
+      expect(structured.notice).toBe(expectedNotice);
       expect(noaaMarineGetConditions.output.safeParse(structured).success).toBe(true);
 
       const text = textOf(result);
-      expect(text).toContain('**Truncated:** yes — the realtime file holds rows older than these.');
+      expect(text).toContain('**rows_matched:** 30');
+      expect(text).toContain('**rows_returned:** 3');
+      expect(text).toContain('**page_offset:** 0');
+      expect(text).toContain('**truncated:** true');
+      expect(text).toContain('**next_offset:** 3');
+      expect(text).toContain(`> ${expectedNotice}`);
       expect(text).toContain(TABLE_HEADER);
       expect(text).toContain(
         '| 2026-12-05T05:10:00Z | 350 | 9 | 11 | — | — | — | — | 1022.7 | 14.6 | 19.2 | 7.3 | — | — |',
@@ -1082,16 +1100,27 @@ describe('noaaMarineGetConditions', () => {
       });
 
       expect(result.isError).toBeFalsy();
-      const rows = structuredOf(result).recent_observations!;
+      const structured = structuredOf(result);
+      const rows = structured.recent_observations!;
       expect(rows.map((r) => r.observed_at)).toEqual([
         '2026-12-05T05:10:00Z',
         '2026-12-05T05:00:00Z',
       ]);
-      expect(structuredOf(result).notice).toBeUndefined();
-      expect(structuredOf(result).truncated).toBe(false);
-      expect(textOf(result)).toContain(
-        '**Truncated:** no — these are every row the realtime file holds.',
-      );
+      expect(structured).toMatchObject({
+        rows_matched: 2,
+        rows_returned: 2,
+        page_offset: 0,
+        truncated: false,
+      });
+      expect(structured).not.toHaveProperty('next_offset');
+      // buoyFile(2) has no wave rows (waves begin at row index 2), so fresh no-waves joins the last-page notice.
+      const expectedNotice =
+        'This station reported no wave height. Moored buoys usually do: search noaa_marine_find_stations with source="ndbc" and types=["buoy"], and choose a row whose capabilities include met. This page carries rows 1–2 of 2 in the realtime file (newest first) and reaches the oldest row in the file.';
+      expect(structured.notice).toBe(expectedNotice);
+      const text = textOf(result);
+      expect(text).toContain('**truncated:** false');
+      expect(text).not.toContain('**next_offset:**');
+      expect(text).toContain(`> ${expectedNotice}`);
     });
 
     it("returns the relay's rows for a CO-OPS ID read through its NDBC relay", async () => {
@@ -1132,32 +1161,323 @@ describe('noaaMarineGetConditions', () => {
       expect(structured).toMatchObject({ wind_speed_ms: 7.1, wind_direction_deg: 10 });
     });
 
-    it('clamps limit 25 to 24 rows and joins the clamp into the one notice', async () => {
+    it('clamps limit 1001 to 1,000 rows and joins clamp, relay, older-block, freshness, and paging into one notice', async () => {
       vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-29T18:18:01Z'));
       const requested = routeNdbc({
         [CATALOG_URL]: RECENT_CATALOG,
         [realtimeUrl('8654467')]: 404,
-        [realtimeUrl('HCGN7')]: relayFile(30),
+        [realtimeUrl('HCGN7')]: relayFile(1005),
       });
 
       const result = await runToolContract(noaaMarineGetConditions, {
         station_id: '8654467',
-        limit: 25,
+        limit: 1001,
       });
 
       expect(result.isError).toBeFalsy();
       expect(requested).toEqual([CATALOG_URL, realtimeUrl('8654467'), realtimeUrl('HCGN7')]);
       const structured = structuredOf(result);
       const rows = structured.recent_observations!;
-      expect(rows).toHaveLength(24);
+      expect(rows).toHaveLength(1000);
       expect(rows[0]!.observed_at).toBe('2026-10-29T15:18:00Z');
-      expect(rows[23]!.observed_at).toBe('2026-10-29T13:00:00Z');
-      // notice is last-write-wins: clamp, relay, older-block, and freshness all reach it.
+      expect(structured).toMatchObject({
+        rows_matched: 1005,
+        rows_returned: 1000,
+        page_offset: 0,
+        truncated: true,
+        next_offset: 1000,
+      });
+      // notice is last-write-wins: clamp, relay, older-block, freshness (suppresses no-waves), and paging all join.
       const notice =
-        'Requested limit 25; applied limit 24, the per-call cap. CO-OPS station 8654467 read through its NDBC relay HCGN7. Measured before observed_at (2026-10-29T15:18:00Z) — wind_direction_deg, wind_speed_ms, gust_speed_ms at 2026-10-29T15:12:00Z. NDBC writes each block of columns on its own cycle, so a block is read from the most recent row within 90 minutes that carried it. The latest observation is 180 minutes old. The station may have stopped reporting. Use noaa_marine_find_stations with source="ndbc" and types=["met"] to find other candidate stations.';
+        'Requested limit 1001; applied limit 1000, the per-call cap. CO-OPS station 8654467 read through its NDBC relay HCGN7. Measured before observed_at (2026-10-29T15:18:00Z) — wind_direction_deg, wind_speed_ms, gust_speed_ms at 2026-10-29T15:12:00Z. NDBC writes each block of columns on its own cycle, so a block is read from the most recent row within 90 minutes that carried it. The latest observation is 180 minutes old. The station may have stopped reporting. Use noaa_marine_find_stations with source="ndbc" and types=["met"] to find other candidate stations. This page carries rows 1–1000 of 1005 in the realtime file (newest first). Call again with offset=1000 for older rows; new rows prepend at offset 0 as NDBC updates, so deduplicate stitched pages on observed_at.';
       expect(structured.notice).toBe(notice);
       expect(textOf(result)).toContain(`> ${notice}`);
-      expect(textOf(result)).toContain('| 2026-10-29T13:00:00Z |');
+    });
+
+    it('pages captured 46042 across limit 144, offset 144, and the final page on both surfaces', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-28T18:30:00Z'));
+      const liveCatalog = ndbcFixture('activestations.xml');
+      const live46042 = ndbcFixture('46042.txt');
+      const requested = routeNdbc({
+        [CATALOG_URL]: liveCatalog,
+        [realtimeUrl('46042')]: live46042,
+      });
+
+      const page1 = await runToolContract(noaaMarineGetConditions, {
+        station_id: '46042',
+        limit: 144,
+      });
+      const page2 = await runToolContract(noaaMarineGetConditions, {
+        station_id: '46042',
+        limit: 144,
+        offset: 144,
+      });
+      const page3 = await runToolContract(noaaMarineGetConditions, {
+        station_id: '46042',
+        limit: 144,
+        offset: 288,
+      });
+
+      expect(page1.isError).toBeFalsy();
+      expect(page2.isError).toBeFalsy();
+      expect(page3.isError).toBeFalsy();
+      // Active stations cached once; each call fetches the realtime file once.
+      expect(requested).toEqual([
+        CATALOG_URL,
+        realtimeUrl('46042'),
+        realtimeUrl('46042'),
+        realtimeUrl('46042'),
+      ]);
+
+      const s1 = structuredOf(page1);
+      const s2 = structuredOf(page2);
+      const s3 = structuredOf(page3);
+
+      expect(s1).toMatchObject({
+        observed_at: '2026-12-28T18:10:00Z',
+        waves_observed_at: '2026-12-28T17:50:00Z',
+        wave_height_m: 2.7,
+        observation_age_minutes: 20,
+        rows_matched: 300,
+        rows_returned: 144,
+        page_offset: 0,
+        truncated: true,
+        next_offset: 144,
+      });
+      expect(s2).toMatchObject({
+        observed_at: '2026-12-28T18:10:00Z',
+        waves_observed_at: '2026-12-28T17:50:00Z',
+        wave_height_m: 2.7,
+        observation_age_minutes: 20,
+        rows_matched: 300,
+        rows_returned: 144,
+        page_offset: 144,
+        truncated: true,
+        next_offset: 288,
+      });
+      expect(s3).toMatchObject({
+        observed_at: '2026-12-28T18:10:00Z',
+        waves_observed_at: '2026-12-28T17:50:00Z',
+        wave_height_m: 2.7,
+        observation_age_minutes: 20,
+        rows_matched: 300,
+        rows_returned: 12,
+        page_offset: 288,
+        truncated: false,
+      });
+      expect(s3).not.toHaveProperty('next_offset');
+
+      // Continuation begins at the next older timestamp with zero gaps or duplicates across all 300 rows.
+      expect(s1.recent_observations![0]!.observed_at).toBe('2026-12-28T18:10:00Z');
+      expect(s1.recent_observations![143]!.observed_at).toBe('2026-12-27T18:20:00Z');
+      expect(s2.recent_observations![0]!.observed_at).toBe('2026-12-27T18:10:00Z');
+      expect(s3.recent_observations![11]!.observed_at).toBe('2026-12-26T16:10:00Z');
+      const stitched = [
+        ...s1.recent_observations!,
+        ...s2.recent_observations!,
+        ...s3.recent_observations!,
+      ].map((r) => r.observed_at);
+      expect(stitched).toHaveLength(300);
+      expect(new Set(stitched).size).toBe(300);
+
+      // Content surface parity for continuation and final pages.
+      expect(textOf(page2)).toContain('**page_offset:** 144');
+      expect(textOf(page2)).toContain('**next_offset:** 288');
+      expect(textOf(page2)).toContain('deduplicate stitched pages on observed_at');
+      expect(textOf(page3)).toContain('**truncated:** false');
+      expect(textOf(page3)).not.toContain('**next_offset:**');
+      expect(textOf(page3)).toContain('reaches the oldest row in the file');
+    });
+
+    it('returns one older row plus paging enrichment when offset > 0 with limit omitted', async () => {
+      routeNdbc({ [CATALOG_URL]: RECENT_CATALOG, [realtimeUrl('46042')]: buoyFile(10) });
+
+      const result = await runToolContract(noaaMarineGetConditions, {
+        station_id: '46042',
+        offset: 3,
+      });
+
+      expect(result.isError).toBeFalsy();
+      const structured = structuredOf(result);
+      expect(structured.recent_observations).toHaveLength(1);
+      expect(structured.recent_observations![0]!.observed_at).toBe('2026-12-05T04:40:00Z');
+      expect(structured).toMatchObject({
+        observed_at: '2026-12-05T05:10:00Z',
+        wave_height_m: 4.2,
+        rows_matched: 10,
+        rows_returned: 1,
+        page_offset: 3,
+        truncated: true,
+        next_offset: 4,
+      });
+      expect(structured.notice).toContain('This page carries row 4 of 10');
+      expect(textOf(result)).toContain('**rows_returned:** 1');
+      expect(textOf(result)).toContain('**next_offset:** 4');
+    });
+
+    it('omits next_offset on an exact-end 25-row page', async () => {
+      routeNdbc({ [CATALOG_URL]: RECENT_CATALOG, [realtimeUrl('46042')]: buoyFile(25) });
+
+      const result = await runToolContract(noaaMarineGetConditions, {
+        station_id: '46042',
+        limit: 25,
+      });
+
+      expect(result.isError).toBeFalsy();
+      const structured = structuredOf(result);
+      expect(structured.recent_observations).toHaveLength(25);
+      expect(structured).toMatchObject({
+        rows_matched: 25,
+        rows_returned: 25,
+        page_offset: 0,
+        truncated: false,
+      });
+      expect(structured).not.toHaveProperty('next_offset');
+      expect(structured.notice).toContain('rows 1–25 of 25');
+      expect(structured.notice).toContain('reaches the oldest row in the file');
+      expect(textOf(result)).not.toContain('**next_offset:**');
+    });
+
+    it.each([10, 50])(
+      'returns an empty page, past-end notice, and no header-only table when offset %i >= rows_matched',
+      async (offset) => {
+        routeNdbc({ [CATALOG_URL]: RECENT_CATALOG, [realtimeUrl('46042')]: buoyFile(10) });
+
+        const result = await runToolContract(noaaMarineGetConditions, {
+          station_id: '46042',
+          limit: 5,
+          offset,
+        });
+
+        expect(result.isError).toBeFalsy();
+        const structured = structuredOf(result);
+        expect(structured).toMatchObject({
+          observed_at: '2026-12-05T05:10:00Z',
+          wave_height_m: 4.2,
+          recent_observations: [],
+          rows_matched: 10,
+          rows_returned: 0,
+          page_offset: offset,
+          truncated: false,
+        });
+        expect(structured).not.toHaveProperty('next_offset');
+        const expectedNotice = `Offset ${offset} is at or past the end of 10 timestamped rows in the realtime file, so this page is empty. Request an offset below 10 to read older rows.`;
+        expect(structured.notice).toBe(expectedNotice);
+
+        const text = textOf(result);
+        expect(text).toContain(
+          'No rows on this page (requested offset is at or past the end of the realtime file).',
+        );
+        expect(text).not.toContain(TABLE_HEADER);
+        expect(text).not.toContain('**next_offset:**');
+        expect(text).toContain(`> ${expectedNotice}`);
+      },
+    );
+
+    it('pages a CO-OPS relay file (8654467 → HCGN7) with zero extra requests', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-28T18:30:00Z'));
+      const requested = routeNdbc({
+        [CATALOG_URL]: ndbcFixture('activestations.xml'),
+        [realtimeUrl('8654467')]: 404,
+        [realtimeUrl('HCGN7')]: ndbcFixture('HCGN7.txt'),
+      });
+
+      const page1 = await runToolContract(noaaMarineGetConditions, {
+        station_id: '8654467',
+        limit: 25,
+      });
+      const page2 = await runToolContract(noaaMarineGetConditions, {
+        station_id: '8654467',
+        limit: 25,
+        offset: 25,
+      });
+
+      expect(page1.isError).toBeFalsy();
+      expect(page2.isError).toBeFalsy();
+      // Cold call: catalog + 8654467 404 + HCGN7. Second call reuses cached catalog: 8654467 404 + HCGN7.
+      expect(requested).toEqual([
+        CATALOG_URL,
+        realtimeUrl('8654467'),
+        realtimeUrl('HCGN7'),
+        realtimeUrl('8654467'),
+        realtimeUrl('HCGN7'),
+      ]);
+      expect(structuredOf(page1)).toMatchObject({
+        station_id: 'HCGN7',
+        coops_station_id: '8654467',
+        rows_matched: 40,
+        rows_returned: 25,
+        page_offset: 0,
+        truncated: true,
+        next_offset: 25,
+      });
+      expect(structuredOf(page2)).toMatchObject({
+        station_id: 'HCGN7',
+        coops_station_id: '8654467',
+        rows_matched: 40,
+        rows_returned: 15,
+        page_offset: 25,
+        truncated: false,
+      });
+      expect(structuredOf(page2)).not.toHaveProperty('next_offset');
+      expect(structuredOf(page1).recent_observations![0]!.observed_at).toBe('2026-12-28T18:00:00Z');
+      expect(structuredOf(page2).recent_observations![0]!.observed_at).toBe('2026-12-28T15:30:00Z');
+    });
+
+    it('skips malformed-timestamp rows uncounted across tool-level continuation pages', async () => {
+      const text = [
+        RT_HEADER.trimEnd(),
+        '2026 12 MM 05 20 350 9.0 11.0 MM MM MM MM 1022.7 14.6 19.2 7.3 MM MM MM',
+        rtRow(BUOY_T0, {
+          WSPD: '9.0',
+          PRES: '1022.7',
+          WVHT: '2.1',
+          DPD: '12',
+          APD: '8.0',
+          MWD: '270',
+        }),
+        '2026 12 05 25 00 350 9.0 11.0 MM MM MM MM 1022.7 14.6 19.2 7.3 MM MM MM',
+        rtRow(BUOY_T0 - 600_000, { WSPD: '8.0', PRES: '1022.6' }),
+        rtRow(BUOY_T0 - 1_200_000, { WSPD: '7.0', PRES: '1022.5' }),
+        '2026 02 31 04 45 350 9.0 11.0 MM MM MM MM 1022.4 14.6 19.2 7.3 MM MM MM',
+        rtRow(BUOY_T0 - 1_800_000, { WSPD: '6.0', PRES: '1022.4' }),
+      ].join('\n');
+      routeNdbc({ [CATALOG_URL]: RECENT_CATALOG, [realtimeUrl('46042')]: `${text}\n` });
+
+      const first = await runToolContract(noaaMarineGetConditions, {
+        station_id: '46042',
+        limit: 2,
+      });
+      const s1 = structuredOf(first);
+      expect(s1).toMatchObject({
+        rows_matched: 4,
+        rows_returned: 2,
+        page_offset: 0,
+        truncated: true,
+        next_offset: 2,
+      });
+      expect(s1.recent_observations!.map((r) => r.observed_at)).toEqual([
+        '2026-12-05T05:10:00Z',
+        '2026-12-05T05:00:00Z',
+      ]);
+
+      const second = await runToolContract(noaaMarineGetConditions, {
+        station_id: '46042',
+        limit: 2,
+        offset: s1.next_offset as number,
+      });
+      const s2 = structuredOf(second);
+      expect(s2).toMatchObject({
+        rows_matched: 4,
+        rows_returned: 2,
+        page_offset: 2,
+        truncated: false,
+      });
+      expect(s2).not.toHaveProperty('next_offset');
+      expect(s2.recent_observations!.map((r) => r.observed_at)).toEqual([
+        '2026-12-05T04:50:00Z',
+        '2026-12-05T04:40:00Z',
+      ]);
     });
 
     it.each([2, 24, 25])(
@@ -1241,44 +1561,333 @@ describe('noaaMarineGetConditions', () => {
     expect(text).not.toContain('null');
   });
 
-  it.each([
-    [true, '**Truncated:** yes — the realtime file holds rows older than these.'],
-    [false, '**Truncated:** no — these are every row the realtime file holds.'],
-  ])('format renders truncated %s', (truncated, line) => {
+  it('format renders empty-page wording without a header-only table when recent_observations is empty', () => {
     const blocks = noaaMarineGetConditions.format!({
       ...NULL_OUTPUT,
       recent_observations: [],
-      truncated,
     });
-    expect((blocks[0] as { text: string }).text).toContain(line);
+    const text = (blocks[0] as { text: string }).text;
+    expect(text).toContain('### Recent observations (newest first)');
+    expect(text).toContain(
+      'No rows on this page (requested offset is at or past the end of the realtime file).',
+    );
+    expect(text).not.toContain('| observed_at |');
   });
 
   it('format renders no recent-observations section when the field is absent', () => {
     const text = (noaaMarineGetConditions.format!(NULL_OUTPUT)[0] as { text: string }).text;
     expect(text).not.toContain('Recent observations');
   });
+
+  // --- #75 characterization: real captured fixtures whose notice behavior must stay intact ---
+
+  describe('live fixture notice characterization (fetch-level)', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    const LIVE_CATALOG = ndbcFixture('activestations.xml');
+
+    it('emits no notice for fresh 46042 whose waves resolve inside the 90-minute window', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-28T18:30:00Z'));
+      routeNdbc({
+        [CATALOG_URL]: LIVE_CATALOG,
+        [realtimeUrl('46042')]: ndbcFixture('46042.txt'),
+      });
+
+      const result = await runToolContract(noaaMarineGetConditions, { station_id: '46042' });
+
+      expect(result.isError).toBeFalsy();
+      const structured = result.structuredContent as Record<string, unknown>;
+      expect(structured).toMatchObject({
+        station_id: '46042',
+        observed_at: '2026-12-28T18:10:00Z',
+        observation_age_minutes: 20,
+        wave_height_m: 2.7,
+        waves_observed_at: '2026-12-28T17:50:00Z',
+      });
+      expect(structured.notice).toBeUndefined();
+      expect(textOf(result)).not.toContain('Moored buoys usually do');
+    });
+
+    it.each([
+      ['42043', '42043.txt', '2026-12-28T14:00:00Z', 296],
+      ['TSHF1', 'TSHF1.txt', '2026-12-01T20:48:00Z', 38768],
+    ] as const)(
+      'emits only the stale-reading notice for stale no-waves fixture %s',
+      async (stationId, fixtureFile, observedAt, ageMinutes) => {
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-28T18:56:00Z'));
+        routeNdbc({
+          [CATALOG_URL]: LIVE_CATALOG,
+          [realtimeUrl(stationId)]: ndbcFixture(fixtureFile),
+        });
+
+        const result = await runToolContract(noaaMarineGetConditions, { station_id: stationId });
+
+        expect(result.isError).toBeFalsy();
+        const structured = result.structuredContent as Record<string, unknown>;
+        expect(structured).toMatchObject({
+          station_id: stationId,
+          observed_at: observedAt,
+          observation_age_minutes: ageMinutes,
+          wave_height_m: null,
+        });
+        const expectedNotice = `The latest observation is ${ageMinutes} minutes old. The station may have stopped reporting. Use noaa_marine_find_stations with source="ndbc" and types=["met"] to find other candidate stations.`;
+        expect(structured.notice).toBe(expectedNotice);
+        expect(textOf(result)).toContain(`> ${expectedNotice}`);
+        expect(textOf(result)).not.toContain('Moored buoys usually do');
+      },
+    );
+
+    // --- #75: moored-buoy pointer for fresh stations reporting no wave height ---
+
+    const NO_WAVES_SENTENCE =
+      'This station reported no wave height. Moored buoys usually do: search noaa_marine_find_stations with source="ndbc" and types=["buoy"], and choose a row whose capabilities include met.';
+
+    it('emits the moored-buoy pointer on both surfaces for fresh no-waves fixture EBSW1', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-28T18:56:00Z'));
+      const requested = routeNdbc({
+        [CATALOG_URL]: LIVE_CATALOG,
+        [realtimeUrl('EBSW1')]: ndbcFixture('EBSW1.txt'),
+      });
+
+      const result = await runToolContract(noaaMarineGetConditions, { station_id: 'EBSW1' });
+
+      expect(result.isError).toBeFalsy();
+      expect(requested).toEqual([CATALOG_URL, realtimeUrl('EBSW1')]);
+      const structured = result.structuredContent as Record<string, unknown>;
+      expect(structured).toMatchObject({
+        station_id: 'EBSW1',
+        observed_at: '2026-12-28T18:00:00Z',
+        observation_age_minutes: 56,
+        wave_height_m: null,
+        waves_observed_at: null,
+        pressure_hpa: 999.2,
+      });
+      expect(structured.notice).toBe(NO_WAVES_SENTENCE);
+      expect(textOf(result)).toContain(`> ${NO_WAVES_SENTENCE}`);
+    });
+
+    it('gates the no-waves pointer on age.notice === undefined across the exact 180-minute boundary', async () => {
+      // At exact 180 min (elapsedMinutes === 180), age.notice is undefined → emit no-waves pointer.
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-28T21:00:00.000Z'));
+      routeNdbc({
+        [CATALOG_URL]: LIVE_CATALOG,
+        [realtimeUrl('EBSW1')]: ndbcFixture('EBSW1.txt'),
+      });
+
+      const at180 = await runToolContract(noaaMarineGetConditions, { station_id: 'EBSW1' });
+      const s180 = at180.structuredContent as Record<string, unknown>;
+      expect(s180.observation_age_minutes).toBe(180);
+      expect(s180.notice).toBe(NO_WAVES_SENTENCE);
+      expect(textOf(at180)).toContain(`> ${NO_WAVES_SENTENCE}`);
+      expect(textOf(at180)).not.toContain('may have stopped reporting');
+
+      // At 180 min + 1 ms, age.minutes STILL floors to 180 while age.notice IS defined → stale only!
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-28T21:00:00.001Z'));
+      const past180 = await runToolContract(noaaMarineGetConditions, { station_id: 'EBSW1' });
+      const sPast = past180.structuredContent as Record<string, unknown>;
+      expect(sPast.observation_age_minutes).toBe(180);
+      expect(sPast.notice).toBe(
+        'The latest observation is 180 minutes old. The station may have stopped reporting. Use noaa_marine_find_stations with source="ndbc" and types=["met"] to find other candidate stations.',
+      );
+      expect(textOf(past180)).not.toContain('Moored buoys usually do');
+    });
+
+    it('does not emit the no-waves pointer when a fresh station reports 0 m wave height', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-28T18:30:00Z'));
+      const calm = `${RT_HEADER}${rtRow(Date.parse('2026-12-28T18:10:00Z'), {
+        WSPD: '1.0',
+        WVHT: '0.0',
+        DPD: '5',
+        APD: '4.0',
+        MWD: '180',
+        PRES: '1015.0',
+      })}\n`;
+      routeNdbc({ [CATALOG_URL]: LIVE_CATALOG, [realtimeUrl('46042')]: calm });
+
+      const result = await runToolContract(noaaMarineGetConditions, { station_id: '46042' });
+      expect((result.structuredContent as Record<string, unknown>).wave_height_m).toBe(0);
+      expect((result.structuredContent as Record<string, unknown>).notice).toBeUndefined();
+    });
+
+    it('joins clamp, relay, older-block, no-waves, and paging into one notice on both surfaces', async () => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-29T15:25:00Z'));
+      routeNdbc({
+        [CATALOG_URL]: RECENT_CATALOG,
+        [realtimeUrl('8654467')]: 404,
+        [realtimeUrl('HCGN7')]: relayFile(1005),
+      });
+
+      const result = await runToolContract(noaaMarineGetConditions, {
+        station_id: '8654467',
+        limit: 1001,
+      });
+
+      expect(result.isError).toBeFalsy();
+      const expectedNotice =
+        'Requested limit 1001; applied limit 1000, the per-call cap. CO-OPS station 8654467 read through its NDBC relay HCGN7. Measured before observed_at (2026-10-29T15:18:00Z) — wind_direction_deg, wind_speed_ms, gust_speed_ms at 2026-10-29T15:12:00Z. NDBC writes each block of columns on its own cycle, so a block is read from the most recent row within 90 minutes that carried it. This station reported no wave height. Moored buoys usually do: search noaa_marine_find_stations with source="ndbc" and types=["buoy"], and choose a row whose capabilities include met. This page carries rows 1–1000 of 1005 in the realtime file (newest first). Call again with offset=1000 for older rows; new rows prepend at offset 0 as NDBC updates, so deduplicate stitched pages on observed_at.';
+      expect((result.structuredContent as Record<string, unknown>).notice).toBe(expectedNotice);
+      expect(textOf(result)).toContain(`> ${expectedNotice}`);
+    });
+  });
 });
 
-// Last in the file: it resets the module registry to re-read NOAA_CLAMP_LIMITS, which would
-// split the statically imported service singleton from any later test's dynamic imports.
-describe('noaaMarineGetConditions under NOAA_CLAMP_LIMITS=false', () => {
-  afterEach(() => vi.unstubAllEnvs());
+// Last in the file: resets the module registry to test NOAA_CLAMP_LIMITS,
+// NOAA_CONDITIONS_LEGACY_CAP, and extended-page counter wiring without splitting singletons
+// used by earlier tests.
+describe('noaaMarineGetConditions config modes and extended-page telemetry', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.doUnmock('@cyanheads/mcp-ts-core/utils');
+  });
 
-  it('rejects limit 25 with -32602 and advertises maximum 24', async () => {
+  it('rejects limit 1001 with -32602 and advertises maximum 1,000 under NOAA_CLAMP_LIMITS=false', async () => {
     vi.resetModules();
     vi.stubEnv('NOAA_CLAMP_LIMITS', 'false');
+    vi.stubEnv('NOAA_CONDITIONS_LEGACY_CAP', undefined);
     const { noaaMarineGetConditions: strict } = await import(
       '@/mcp-server/tools/definitions/noaa-marine-get-conditions.tool.js'
     );
 
-    const result = await runToolContract(strict, { station_id: '46042', limit: 25 });
+    const result = await runToolContract(strict, { station_id: '46042', limit: 1001 });
 
     expect(result.isError).toBe(true);
     expect(errorOf(result).code).toBe(JsonRpcErrorCode.InvalidParams);
-    expect(strict.input.parse({ station_id: '46042', limit: 24 }).limit).toBe(24);
+    expect(strict.input.parse({ station_id: '46042', limit: 1000 }).limit).toBe(1000);
     const schema = z.toJSONSchema(strict.input, { io: 'input' }) as {
       properties: Record<string, Record<string, unknown>>;
     };
+    expect(schema.properties.limit).toMatchObject({ maximum: 1000, default: 1 });
+    expect(schema.properties.offset).toMatchObject({ minimum: 0, default: 0 });
+    expect(schema.properties.offset).not.toHaveProperty('maximum');
+  });
+
+  it('rejects limit 25 with -32602 and advertises maximum 24 under NOAA_CONDITIONS_LEGACY_CAP=true + NOAA_CLAMP_LIMITS=false', async () => {
+    vi.resetModules();
+    vi.stubEnv('NOAA_CLAMP_LIMITS', 'false');
+    vi.stubEnv('NOAA_CONDITIONS_LEGACY_CAP', 'true');
+    const { noaaMarineGetConditions: legacyStrict } = await import(
+      '@/mcp-server/tools/definitions/noaa-marine-get-conditions.tool.js'
+    );
+
+    const result = await runToolContract(legacyStrict, { station_id: '46042', limit: 25 });
+
+    expect(result.isError).toBe(true);
+    expect(errorOf(result).code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(legacyStrict.input.parse({ station_id: '46042', limit: 24 }).limit).toBe(24);
+    const schema = z.toJSONSchema(legacyStrict.input, { io: 'input' }) as {
+      properties: Record<string, Record<string, unknown>>;
+    };
     expect(schema.properties.limit).toMatchObject({ maximum: 24, default: 1 });
+  });
+
+  it('clamps limit 25 to 24 rows under NOAA_CONDITIONS_LEGACY_CAP=true with clamping on', async () => {
+    vi.resetModules();
+    vi.stubEnv('NOAA_CLAMP_LIMITS', 'true');
+    vi.stubEnv('NOAA_CONDITIONS_LEGACY_CAP', 'true');
+    const counter = { add: vi.fn() };
+    const counterNames: string[] = [];
+    vi.doMock('@cyanheads/mcp-ts-core/utils', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('@cyanheads/mcp-ts-core/utils')>()),
+      createCounter: (name: string) => {
+        counterNames.push(name);
+        return counter;
+      },
+    }));
+    const { initNdbcService: initFresh } = await import('@/services/ndbc/ndbc-service.js');
+    const { noaaMarineGetConditions: legacyClamp } = await import(
+      '@/mcp-server/tools/definitions/noaa-marine-get-conditions.tool.js'
+    );
+    initFresh();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-05T05:25:00Z'));
+    routeNdbc({ [CATALOG_URL]: RECENT_CATALOG, [realtimeUrl('46042')]: buoyFile(30) });
+
+    const result = await runToolContract(legacyClamp, { station_id: '46042', limit: 25 });
+
+    expect(result.isError).toBeFalsy();
+    const structured = result.structuredContent as Record<string, unknown> & {
+      recent_observations?: unknown[];
+    };
+    expect(structured.recent_observations).toHaveLength(24);
+    expect(structured).toMatchObject({
+      rows_matched: 30,
+      rows_returned: 24,
+      page_offset: 0,
+      truncated: true,
+      next_offset: 24,
+    });
+    expect(structured.notice).toContain('Requested limit 25; applied limit 24, the per-call cap.');
+    expect(counterNames).toEqual(['noaa_marine.limit.clamps']);
+    expect(counterNames).not.toContain('noaa_marine.conditions.extended_pages');
+  });
+
+  it('logs and counts noaa_marine.conditions.extended_pages only on successful calls returning >24 rows', async () => {
+    vi.resetModules();
+    vi.stubEnv('NOAA_CLAMP_LIMITS', 'true');
+    vi.stubEnv('NOAA_CONDITIONS_LEGACY_CAP', 'false');
+    const counters = new Map<string, ReturnType<typeof vi.fn>>();
+    vi.doMock('@cyanheads/mcp-ts-core/utils', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('@cyanheads/mcp-ts-core/utils')>()),
+      createCounter: (name: string) => {
+        const add = counters.get(name) ?? vi.fn();
+        counters.set(name, add);
+        return { add };
+      },
+    }));
+    const { ATTR_MCP_TOOL_NAME } = await import('@cyanheads/mcp-ts-core/utils');
+    const { initNdbcService: initFresh } = await import('@/services/ndbc/ndbc-service.js');
+    const { noaaMarineGetConditions: freshTool } = await import(
+      '@/mcp-server/tools/definitions/noaa-marine-get-conditions.tool.js'
+    );
+    initFresh();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-05T05:25:00Z'));
+    routeNdbc({
+      [CATALOG_URL]: RECENT_CATALOG,
+      [realtimeUrl('46042')]: buoyFile(30),
+      [realtimeUrl('SHORT1')]: buoyFile(20),
+      [realtimeUrl('MISS1')]: 404,
+    });
+
+    // 24 rows returned: at the legacy boundary, NOT extended.
+    const ctx24 = createMockContext({ errors: freshTool.errors });
+    const info24 = vi.spyOn(ctx24.log, 'info');
+    await freshTool.handler(freshTool.input.parse({ station_id: '46042', limit: 24 }), ctx24);
+    expect(counters.has('noaa_marine.conditions.extended_pages')).toBe(false);
+    expect(info24).not.toHaveBeenCalledWith('Returned extended conditions page', expect.anything());
+
+    // limit 144 requested on a 20-row file (rows_returned = 20): NOT extended.
+    const ctxShort = createMockContext({ errors: freshTool.errors });
+    await freshTool.handler(freshTool.input.parse({ station_id: 'SHORT1', limit: 144 }), ctxShort);
+    expect(counters.has('noaa_marine.conditions.extended_pages')).toBe(false);
+
+    // Past-end empty page (rows_returned = 0): NOT extended.
+    const ctxPast = createMockContext({ errors: freshTool.errors });
+    await freshTool.handler(
+      freshTool.input.parse({ station_id: '46042', limit: 144, offset: 50 }),
+      ctxPast,
+    );
+    expect(counters.has('noaa_marine.conditions.extended_pages')).toBe(false);
+
+    // Failed call with limit 144: NOT extended.
+    const failed = await runToolContract(freshTool, { station_id: 'MISS1', limit: 144 });
+    expect(failed.isError).toBe(true);
+    expect(counters.has('noaa_marine.conditions.extended_pages')).toBe(false);
+
+    // 25 rows returned: logs and increments noaa_marine.conditions.extended_pages once.
+    const ctx25 = createMockContext({ errors: freshTool.errors });
+    const info25 = vi.spyOn(ctx25.log, 'info');
+    await freshTool.handler(freshTool.input.parse({ station_id: '46042', limit: 25 }), ctx25);
+    expect(info25).toHaveBeenCalledWith('Returned extended conditions page', {
+      station_id: '46042',
+      rows_returned: 25,
+      page_offset: 0,
+      rows_matched: 30,
+    });
+    const extendedAdd = counters.get('noaa_marine.conditions.extended_pages');
+    expect(extendedAdd).toHaveBeenCalledExactlyOnceWith(1, {
+      [ATTR_MCP_TOOL_NAME]: 'noaa_marine_get_conditions',
+    });
   });
 });

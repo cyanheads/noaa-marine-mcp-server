@@ -161,8 +161,9 @@ export interface NdbcObservationRow extends NdbcSensorValues {
  */
 export interface NdbcObservation extends NdbcSensorValues {
   /**
-   * True when the file holds a timestamped row older than the last of `recentRows` — the row
-   * count bounded the list, not the file. False when `recentRows` is every timestamped row.
+   * True when the file holds a valid timestamped row older than the last of `recentRows` — more
+   * rows remain after this page. False when the page reaches the oldest row in the file or when
+   * the requested offset is at or past the end.
    */
   hasOlderRows: boolean;
   /**
@@ -172,12 +173,18 @@ export interface NdbcObservation extends NdbcSensorValues {
    */
   observedAt: string;
   /**
-   * The newest timestamped rows of the file, newest first, up to the row count the parse was
-   * asked for — fewer when the file holds fewer. The first is the row `observedAt` names. Each
-   * carries only its own values, so a block the observation resolved from an earlier row is
-   * null on any row that wrote it as `MM`.
+   * Valid timestamped rows from the file, newest first, starting at the requested `offset` up to
+   * the requested `rowCount` — fewer when fewer remain, or empty when `offset` is at or past the
+   * end. At offset 0, the first is the row `observedAt` names. Each carries only its own values,
+   * so a block the observation resolved from an earlier row is null on any row that wrote `MM`.
    */
   recentRows: NdbcObservationRow[];
+  /**
+   * Total valid timestamped rows in the realtime file (malformed-timestamp rows skipped uncounted).
+   * Present whenever paged (`rowCount > 1` or `offset > 0`); omitted for the unpaged single-row
+   * read, which stops at the 90-minute look-back window without scanning the rest of the file.
+   */
+  rowsMatched?: number;
   /**
    * Every column block whose values were read from a row older than `observedAt`, with that
    * row's timestamp. Empty when every block resolved from the newest row. The wave block

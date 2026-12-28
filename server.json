@@ -30,10 +30,17 @@
         },
         {
           "name": "NOAA_CLAMP_LIMITS",
-          "description": "Clamp a limit above its cap (1,000 series rows, 200 stations, 24 conditions rows) to the cap with a notice. Set false to advertise and enforce each cap as a schema maximum instead.",
+          "description": "Clamp a limit above its cap (1,000 series and conditions rows, 200 stations; or 24 conditions rows when NOAA_CONDITIONS_LEGACY_CAP=true) to the cap with a notice. Set false to advertise and enforce each cap as a schema maximum instead.",
           "format": "string",
           "isRequired": false,
           "default": "true"
+        },
+        {
+          "name": "NOAA_CONDITIONS_LEGACY_CAP",
+          "description": "Restore the legacy 24-row cap on noaa_marine_get_conditions instead of the default 1,000-row cap, independently of NOAA_CLAMP_LIMITS.",
+          "format": "string",
+          "isRequired": false,
+          "default": "false"
         },
         {
           "name": "MCP_LOG_LEVEL",
@@ -69,10 +76,17 @@
         },
         {
           "name": "NOAA_CLAMP_LIMITS",
-          "description": "Clamp a limit above its cap (1,000 series rows, 200 stations, 24 conditions rows) to the cap with a notice. Set false to advertise and enforce each cap as a schema maximum instead.",
+          "description": "Clamp a limit above its cap (1,000 series and conditions rows, 200 stations; or 24 conditions rows when NOAA_CONDITIONS_LEGACY_CAP=true) to the cap with a notice. Set false to advertise and enforce each cap as a schema maximum instead.",
           "format": "string",
           "isRequired": false,
           "default": "true"
+        },
+        {
+          "name": "NOAA_CONDITIONS_LEGACY_CAP",
+          "description": "Restore the legacy 24-row cap on noaa_marine_get_conditions instead of the default 1,000-row cap, independently of NOAA_CLAMP_LIMITS.",
+          "format": "string",
+          "isRequired": false,
+          "default": "false"
         },
         {
           "name": "MCP_HTTP_HOST",

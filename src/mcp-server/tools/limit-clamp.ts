@@ -10,19 +10,22 @@ import { ATTR_MCP_TOOL_NAME, createCounter } from '@cyanheads/mcp-ts-core/utils'
 import { getServerConfig } from '@/config/server-config.js';
 
 /**
- * Default and per-call cap of each tool's `limit`. A series cap of 1,000 rows keeps the widest
- * page (monthly means) near half a megabyte across both surfaces; the station cap keeps a
- * `find_stations` page near 120 KB. The conditions cap of 24 rows spans 138 minutes at a
- * 6-minute station, 230 at a 10-minute one, and 23 hours at an hourly one.
+ * Default and per-call cap of each tool's `limit`. A series or conditions cap of 1,000 rows keeps
+ * the widest page (monthly means) near half a megabyte across both surfaces (conditions stays near
+ * 425 KB); the station cap keeps a `find_stations` page near 120 KB. Setting
+ * `NOAA_CONDITIONS_LEGACY_CAP=true` restores the legacy 24-row cap for `noaa_marine_get_conditions`.
  */
 export const COUNT_LIMITS = {
   noaa_marine_find_stations: { default: 20, cap: 200 },
-  noaa_marine_get_conditions: { default: 1, cap: 24 },
+  noaa_marine_get_conditions: { default: 1, cap: 1000 },
   noaa_marine_get_currents: { default: 50, cap: 1000 },
   noaa_marine_get_monthly_means: { default: 24, cap: 1000 },
   noaa_marine_get_tide_predictions: { default: 50, cap: 1000 },
   noaa_marine_get_water_level: { default: 50, cap: 1000 },
 } as const satisfies Record<string, { cap: number; default: number }>;
+
+/** Legacy per-call cap restored for `noaa_marine_get_conditions` under `NOAA_CONDITIONS_LEGACY_CAP=true`. */
+export const CONDITIONS_LEGACY_CAP = 24;
 
 /** A tool whose `limit` input this module owns. */
 export type LimitedTool = keyof typeof COUNT_LIMITS;
@@ -30,6 +33,17 @@ export type LimitedTool = keyof typeof COUNT_LIMITS;
 let clamps: ReturnType<typeof createCounter> | undefined;
 
 const count = (n: number) => n.toLocaleString('en-US');
+
+/**
+ * Effective per-call cap for `tool`, read lazily from server config so `NOAA_CONDITIONS_LEGACY_CAP`
+ * is honored without parsing config at module import time.
+ */
+export function activeCap(tool: LimitedTool): number {
+  if (tool === 'noaa_marine_get_conditions' && getServerConfig().conditionsLegacyCap) {
+    return CONDITIONS_LEGACY_CAP;
+  }
+  return COUNT_LIMITS[tool].cap;
+}
 
 /**
  * The tool's `limit` field: a positive whole number defaulting to the tool's default. While
@@ -45,16 +59,17 @@ const count = (n: number) => n.toLocaleString('en-US');
  * then, before `createApp()`; it loads `.env` itself for that reason.
  */
 export function limitSchema(tool: LimitedTool, lead: string) {
-  const { cap, default: fallback } = COUNT_LIMITS[tool];
+  const { default: fallback } = COUNT_LIMITS[tool];
   return z
     .lazy(() =>
       getServerConfig().clampLimits
         ? z.number().multipleOf(1, 'Send limit as a whole number, not a fractional one.').min(1)
-        : z.number().int().min(1).max(cap),
+        : z.number().int().min(1).max(activeCap(tool)),
     )
     .default(fallback)
     .meta({
       get description() {
+        const cap = activeCap(tool);
         const rule = getServerConfig().clampLimits
           ? `a larger value returns at most ${count(cap)} and says so`
           : `at most ${count(cap)}`;
@@ -87,7 +102,7 @@ export function clampLimit(
   requested: number,
   ctx: Context,
 ): { applied: number; notice?: string } {
-  const { cap } = COUNT_LIMITS[tool];
+  const cap = activeCap(tool);
   if (requested <= cap) return { applied: requested };
   ctx.log.info('Clamped limit', { tool, requested, applied: cap });
   // Created on first clamp: `createCounter` reads the core config and binds the global meter,
