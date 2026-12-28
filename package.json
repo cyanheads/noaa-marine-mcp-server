@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/noaa-marine-mcp-server",
-  "version": "0.7.4",
+  "version": "0.8.0",
   "mcpName": "io.github.cyanheads/noaa-marine-mcp-server",
   "description": "Find NOAA tide stations and NDBC buoys, fetch tide predictions, water levels, tidal currents, and latest buoy observations via MCP. STDIO or Streamable HTTP.",
   "type": "module",
