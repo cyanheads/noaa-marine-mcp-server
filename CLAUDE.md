@@ -2,9 +2,9 @@
 
 **Server:** noaa-marine-mcp-server
 **Version:** 0.7.4
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0 (resolved 2.6.0; protocol revisions 2026-07-28 and 2025-*)
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -138,12 +138,26 @@ const ServerConfigSchema = z.object({
     .string()
     .default('noaa-marine-mcp-server')
     .describe('Courtesy identifier sent as application= on CO-OPS requests.'),
+  clampLimits: z
+    .stringbool()
+    .default(true)
+    .describe(
+      'Clamp a count input above its cap to the cap, with a notice. False advertises and enforces each cap as a schema maximum instead.',
+    ),
+  conditionsLegacyCap: z
+    .stringbool()
+    .default(false)
+    .describe(
+      'Restore the legacy 24-row cap on noaa_marine_get_conditions instead of the default 1,000-row cap, independently of NOAA_CLAMP_LIMITS.',
+    ),
 });
 
 let _config: z.infer<typeof ServerConfigSchema> | undefined;
 export function getServerConfig() {
   _config ??= parseEnvConfig(ServerConfigSchema, {
     applicationId: 'NOAA_APPLICATION_ID',
+    clampLimits: 'NOAA_CLAMP_LIMITS',
+    conditionsLegacyCap: 'NOAA_CONDITIONS_LEGACY_CAP',
   });
   return _config;
 }
@@ -232,34 +246,40 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 
 ```text
 src/
-  index.ts                              # createApp() entry point — registers tools, resource, services
+  index.ts                              # createApp() entry point — registers 9 tools, 1 resource, services, skills
   config/
-    server-config.ts                    # NOAA_APPLICATION_ID (optional, defaults to server name) and NOAA_CLAMP_LIMITS env vars
+    server-config.ts                    # NOAA_APPLICATION_ID, NOAA_CLAMP_LIMITS, and NOAA_CONDITIONS_LEGACY_CAP env vars
   services/
     coops/
-      coops-service.ts                  # CO-OPS Tides & Currents API (station cache, resolved-state cache, data fetch, message classifier, 403 throttle mapping, water-level gauge lookup, per-station flood-level read, sea-level trend lookup)
-      date-range.ts                     # YYYYMMDD / YYYY-MM-DD calendar validation, compaction, and span, shared by the date-ranged tools; the verification-lag window rule and the future-window rule
+      coops-service.ts                  # CO-OPS Tides & Currents API (station caches, resolved-state cache, data fetch, message classifier, 403 throttle mapping, water-level gauge and flood-station catalog lookups, BoundedCache-backed station metadata, DST, top-ten water levels, current-meter, and HTF reads, sea-level trend lookup)
+      current-meter.ts                  # CO-OPS observed current-meter metadata (`deployments,bins`), deployment-window depth resolution, and observed row parsing
+      date-range.ts                     # YYYYMMDD / YYYY-MM-DD calendar validation, compaction, and span; verification-lag rule, future-window rule, and US DST clock-change helpers
+      flood-days.ts                     # CO-OPS DPAPI High Tide Flooding (HTF) schemas, UTC year-range resolution, annual filtering, latest metYear outlook selection, decadal projection flattening
       prediction-class.ts               # Decodes the catalog `type` letter into a prediction class
       row-page.ts                       # Count-based row paging shared by the time-series tools
       sea-level-trend.ts                # NOAA's published sea-level trend list (CO-OPS dpapi `sealvltrends.json`): endpoint, response schema, per-station trend reading
-      station-state.ts                  # State codes; resolves each station's state (published, else nearest state-bearing row within 25 km)
+      station-disclaimers.ts            # Linear-time HTML-to-plain-text station disclaimer normalization and 6-datum tidal epoch filter
+      station-state.ts                  # State codes; resolves each station's state (published, else nearest state-bearing row within 25 km, including active `currents` meters)
+      top-ten-water-levels.ts           # CO-OPS DPAPI `toptenwaterlevels` schema validation and request-mismatch detection
       types.ts                          # CO-OPS domain types
     geo.ts                              # Haversine distance, shared by proximity search and state resolution
     ndbc/
-      ndbc-service.ts                   # NDBC buoy service (active stations XML, latest observations)
+      ndbc-service.ts                   # NDBC buoy service (active stations XML, paged realtime observations, ADCP profiles, ocean observations)
+      observation-age.ts                # Signed elapsed observation age and >180-minute stale-reading notice
       types.ts                          # NDBC domain types
   mcp-server/
     tools/
-      limit-clamp.ts                    # Default and cap of each count input, the clamped `limit` schema, `offset` schema
-      station-name-guard.ts             # The place-name check (a `station_id` with no digit) the CO-OPS-ID tools run before any CO-OPS request, with its message and `find_stations` hint
+      limit-clamp.ts                    # Default and cap of each count input (including `NOAA_CONDITIONS_LEGACY_CAP` 24-row toggle), clamped `limit` schema, `offset` schema
+      station-name-guard.ts             # The place-name check (a `station_id` with no digit) all five CO-OPS-ID tools run before any CO-OPS request, with its message and `find_stations` hint
     tools/definitions/
-      noaa-marine-find-stations.tool.ts        # noaa_marine_find_stations
-      noaa-marine-get-tide-predictions.tool.ts # noaa_marine_get_tide_predictions
-      noaa-marine-get-water-level.tool.ts      # noaa_marine_get_water_level
-      noaa-marine-get-monthly-means.tool.ts    # noaa_marine_get_monthly_means
-      noaa-marine-get-currents.tool.ts         # noaa_marine_get_currents
-      noaa-marine-get-conditions.tool.ts       # noaa_marine_get_conditions
-      noaa-marine-get-current-profile.tool.ts  # noaa_marine_get_current_profile
+      noaa-marine-find-stations.tool.ts          # noaa_marine_find_stations
+      noaa-marine-get-tide-predictions.tool.ts   # noaa_marine_get_tide_predictions
+      noaa-marine-get-water-level.tool.ts        # noaa_marine_get_water_level
+      noaa-marine-get-monthly-means.tool.ts      # noaa_marine_get_monthly_means
+      noaa-marine-get-flood-days.tool.ts         # noaa_marine_get_flood_days
+      noaa-marine-get-currents.tool.ts           # noaa_marine_get_currents
+      noaa-marine-get-conditions.tool.ts         # noaa_marine_get_conditions
+      noaa-marine-get-current-profile.tool.ts    # noaa_marine_get_current_profile
       noaa-marine-get-ocean-observations.tool.ts # noaa_marine_get_ocean_observations
     resources/definitions/
       noaa-marine-station.resource.ts   # noaa-marine://station/{station_id}
@@ -351,7 +371,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, README version-badge parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
+| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, README version-badge parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree, one `@opentelemetry/api` version for the framework and the OTel SDK (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |
@@ -426,7 +446,7 @@ import { getMyService } from '@/services/my-domain/my-service.js';
 ## Checklist
 
 - [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`; no `.transform()` in `output`, though one in `input` lists as its input type)
-- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
+- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). Regex/length constraints: declare them plainly on a `readOnlyHint: true` tool, where the framework reads a refused `''` as unset; on a tool that writes, wrap the field in the `blankAsUnset` helper from `add-tool`.
 - [ ] JSDoc `@fileoverview` + `@module` on every file
 - [ ] `ctx.log` for logging, `ctx.state` for storage
 - [ ] Handlers throw on failure — error factories or plain `Error`, no try/catch
