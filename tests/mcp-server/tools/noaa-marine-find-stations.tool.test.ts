@@ -2306,6 +2306,77 @@ describe('noaaMarineFindStations observed current meters (#79)', () => {
       http.restore();
     }
   });
+
+  it('treats CO-OPS as unavailable when core catalogs fail even if type=currents succeeds', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    initCoopsService(null as any, null as any, { applicationId: 'test' });
+    initNdbcService();
+    vi.spyOn(getNdbcService(), 'getActiveStations').mockResolvedValue([NDBC_BUOY]);
+
+    let coreStatus = 404;
+    const http = installCoopsFake((endpoint, url) => {
+      if (endpoint !== 'catalog') throw new Error(`Unexpected ${endpoint}`);
+      const type = url.searchParams.get('type');
+      if (type === 'currents') return Response.json(CURRENTS_FIXTURE);
+      return new Response('unavailable', { status: coreStatus });
+    });
+    try {
+      // CO-OPS-only searches fail as sources_unavailable instead of returning false total_found: 0
+      // or truncated meter-only rows missing capabilities, bins, and derived state.
+      const tideRes = await runToolContract(noaaMarineFindStations, {
+        types: ['tide'],
+        source: 'coops',
+      });
+      expect(tideRes.isError).toBe(true);
+      expect(tideRes.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ServiceUnavailable,
+          data: { reason: 'sources_unavailable', failed_sources: ['coops'] },
+        },
+      });
+
+      const queryRes = await runToolContract(noaaMarineFindStations, {
+        query: 'cb0102',
+        source: 'coops',
+      });
+      expect(queryRes.isError).toBe(true);
+      expect(queryRes.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ServiceUnavailable,
+          data: { reason: 'sources_unavailable', failed_sources: ['coops'] },
+        },
+      });
+
+      // Multi-source search returns surviving NDBC rows and populates enrichment.sources.
+      const allRes = await runToolContract(noaaMarineFindStations, {
+        source: 'all',
+      });
+      expect(allRes.isError).toBeFalsy();
+      expect(allRes.structuredContent).toMatchObject({
+        stations: [{ station_id: NDBC_BUOY.id, source: 'ndbc' }],
+        sources: { attempted: ['coops', 'ndbc'], answered: ['ndbc'], failed: ['coops'] },
+      });
+
+      // Throttled core CO-OPS (HTTP 403) surfaces the wait hint even when type=currents is cached.
+      coreStatus = 403;
+      const throttledRes = await runToolContract(noaaMarineFindStations, {
+        query: 'cb0102',
+        source: 'coops',
+      });
+      expect(throttledRes.isError).toBe(true);
+      expect(throttledRes.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ServiceUnavailable,
+          data: {
+            reason: 'sources_unavailable',
+            recovery: { hint: expect.stringContaining('temporarily refusing requests') },
+          },
+        },
+      });
+    } finally {
+      http.restore();
+    }
+  });
 });
 
 // Last in the file: it resets the module registry to re-read NOAA_CLAMP_LIMITS, which would

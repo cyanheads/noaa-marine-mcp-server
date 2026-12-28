@@ -575,12 +575,14 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
         ? coopsCurrentsResult.value
         : undefined;
     const coopsCoreOk = coopsCoreValue !== null;
-    const coopsCurrentsOk = observedCurrentStations !== undefined;
     const coopsCoreFailed = includeCoops && coopsCoreResult.status === 'rejected';
     const coopsCurrentsFailed = includeCoops && coopsCurrentsResult.status === 'rejected';
     if (includeCoops) {
       attempted.push('coops');
-      if (coopsCoreFailed && coopsCurrentsFailed) failed.push('coops');
+      // Require the core catalogs for CO-OPS to count as answered: capabilities, bins,
+      // prediction class, and derived states all depend on them, so serving `type=currents`
+      // alone would return truncated rows and turn capability/state failures into total_found: 0.
+      if (coopsCoreFailed) failed.push('coops');
     }
     if (includeNdbc) {
       attempted.push('ndbc');
@@ -612,14 +614,9 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
       );
     }
 
-    // Process CO-OPS stations
-    if (coopsCoreValue !== null || observedCurrentStations !== undefined) {
-      const emptyStations: readonly CoopsStation[] = [];
-      const [tideStations, currentStations, waterLevelStations] = coopsCoreValue ?? [
-        emptyStations,
-        emptyStations,
-        emptyStations,
-      ];
+    // Process CO-OPS stations (only when core catalogs answered; see failure check above)
+    if (coopsCoreValue !== null) {
+      const [tideStations, currentStations, waterLevelStations] = coopsCoreValue;
       const states = coopsSvc.stationStates({
         tide: tideStations,
         current: currentStations,
@@ -846,13 +843,6 @@ export const noaaMarineFindStations = tool('noaa_marine_find_stations', {
         throttled
           ? 'The CO-OPS observed current-meter catalog could not be read because CO-OPS is temporarily refusing requests from this server after a burst of calls; meter-only stations and observed_currents flags are omitted from these results.'
           : 'The CO-OPS observed current-meter catalog could not be read, so meter-only stations and observed_currents flags are omitted from these results.',
-      );
-    } else if (coopsCoreFailed && coopsCurrentsOk) {
-      const throttled = isCoopsThrottled(coopsCoreResult.reason);
-      notices.push(
-        throttled
-          ? 'The CO-OPS tide, current-prediction, and water-level catalogs could not be read because CO-OPS is temporarily refusing requests from this server after a burst of calls; CO-OPS results cover active observed current meters only, without derived states.'
-          : 'The CO-OPS tide, current-prediction, and water-level catalogs could not be read, so CO-OPS results cover active observed current meters only, without derived states.',
       );
     }
 
