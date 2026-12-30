@@ -3003,6 +3003,19 @@ describe('noaaMarineGetWaterLevel', () => {
 
     it('emits the autumn DST notice on hourly, high_low, pre-2007 dates, and multi-autumn ranges', async () => {
       const http = installCoopsFake((endpoint, url) => {
+        if (endpoint === 'catalog') {
+          return Response.json({
+            stations: [
+              {
+                id: '8518750',
+                name: 'The Battery',
+                lat: 40.7006,
+                lng: -74.0142,
+                greatlakes: false,
+              },
+            ],
+          });
+        }
         if (endpoint === 'station') {
           const id = url.pathname.split('/').pop()!.replace('.json', '');
           return Response.json(stationRecordWithDst(id, 'Station', true));
@@ -3399,13 +3412,11 @@ describe('noaaMarineGetWaterLevel', () => {
 
     it('reports inferred_count: 33 on Buffalo 2020-2025 daily_mean capture and marks high_low f="1,0"', async () => {
       const svc = getCoopsService();
-      vi.spyOn(svc, 'findStation').mockResolvedValue({
-        id: '9063020',
-        name: 'Buffalo',
-        lat: 42.88,
-        lng: -78.89,
-        greatlakes: true,
-      });
+      vi.spyOn(svc, 'findStation').mockImplementation(async (_type, stationId) =>
+        stationId === '9063020'
+          ? { id: '9063020', name: 'Buffalo', lat: 42.88, lng: -78.89, greatlakes: true }
+          : { id: '8761724', name: 'Grand Isle', lat: 29.2633, lng: -89.9567, greatlakes: false },
+      );
       vi.spyOn(svc, 'fetchWaterLevel').mockResolvedValue({
         data: (BUFFALO_DAILY as { data: unknown[] }).data as never,
         stationName: 'Buffalo',
@@ -4167,6 +4178,647 @@ describe('noaaMarineGetWaterLevel', () => {
       ).toHaveLength(10);
       expect(callsTo(http, 'topten')).toHaveLength(1);
       expect(callsTo(http, 'station')).toHaveLength(1);
+    });
+  });
+
+  // --- #80: CO-OPS publishes no high_low water-level data at Great Lakes stations ---
+
+  describe('Great Lakes high_low refusal (#80)', () => {
+    const TODAY = new Date('2026-09-22T12:00:00Z');
+    const CALUMET_9087044 = {
+      id: '9087044',
+      name: 'Calumet Harbor',
+      lat: 41.72972,
+      lng: -87.53833,
+      state: 'IL',
+      greatlakes: true,
+      timezonecorr: -6,
+      observedst: true,
+    };
+    const BUFFALO_9063020 = {
+      id: '9063020',
+      name: 'Buffalo',
+      lat: 42.87767,
+      lng: -78.89025,
+      state: 'NY',
+      greatlakes: true,
+      timezonecorr: -5,
+      observedst: true,
+    };
+    const ST_CLAIR_9014081 = {
+      id: '9014081',
+      name: 'St. Clair',
+      lat: 42.804165,
+      lng: -82.46528,
+      state: 'MI',
+      greatlakes: true,
+      timezonecorr: -5,
+      observedst: true,
+    };
+    const SEATTLE_9447130 = {
+      id: '9447130',
+      name: 'Seattle',
+      lat: 47.60264,
+      lng: -122.3393,
+      state: 'WA',
+      greatlakes: false,
+      timezonecorr: -8,
+      observedst: true,
+    };
+    const ANACORTES_9448794 = {
+      id: '9448794',
+      name: 'Anacortes',
+      lat: 48.51,
+      lng: -122.61,
+      state: 'WA',
+      greatlakes: false,
+      timezonecorr: -8,
+      observedst: true,
+    };
+    const WAIMEA_1611401 = {
+      id: '1611401',
+      name: 'Waimea Bay',
+      lat: 21.9567,
+      lng: -159.673,
+      type: 'S',
+      reference_id: '1611400',
+    };
+
+    const NOT_OFFERED_BODY = {
+      error: {
+        message:
+          'No data was found. This product may not be offered at this station at the requested time.',
+      },
+    };
+    const noDatumResponse = (datum: string, station: string) =>
+      new Response(
+        JSON.stringify({ error: { message: `There is no ${datum} for the station: ${station}` } }),
+        { status: 400 },
+      );
+
+    type Result = Awaited<ReturnType<typeof runToolContract>>;
+    type ErrorEnvelope = { code: number; data?: Record<string, unknown>; message: string };
+    const errorOf = (r: Result) => (r.structuredContent as { error: ErrorEnvelope }).error;
+    const hintOf = (r: Result) =>
+      (errorOf(r).data?.recovery as { hint?: string } | undefined)?.hint ?? '';
+    const textOf = (r: Result) =>
+      r.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
+    const catalogTypes = (h: FetchMockHarness) =>
+      callsTo(h, 'catalog').map((u) => u.searchParams.get('type'));
+
+    let http: FetchMockHarness | undefined;
+
+    function installFake(options: {
+      catalogs?: Partial<Record<CoopsStationType, readonly Record<string, unknown>[] | number>>;
+      data?: (url: URL) => Response;
+      details?: Record<string, string | null>;
+    }): FetchMockHarness {
+      const catalogs: Record<string, readonly Record<string, unknown>[] | number> = {
+        waterlevels: [CALUMET_9087044, BUFFALO_9063020, SEATTLE_9447130],
+        historicwl: [
+          CALUMET_9087044,
+          BUFFALO_9063020,
+          ST_CLAIR_9014081,
+          SEATTLE_9447130,
+          ANACORTES_9448794,
+        ],
+        tidepredictions: [SEATTLE_9447130, WAIMEA_1611401],
+        ...options.catalogs,
+      };
+      http = installCoopsFake((endpoint, url) => {
+        if (endpoint === 'catalog') {
+          const entry = catalogs[url.searchParams.get('type') ?? ''];
+          if (entry === undefined) return Response.json({ stations: [] });
+          return typeof entry === 'number'
+            ? new Response('catalog error', { status: entry })
+            : Response.json({ stations: entry });
+        }
+        if (endpoint === 'details') {
+          const id = url.pathname.split('/').at(-2) ?? '';
+          const removed = options.details?.[id];
+          if (removed) return Response.json({ id, removed });
+          return new Response(null, { status: 404 });
+        }
+        if (endpoint === 'data') {
+          if (url.searchParams.get('product') === 'predictions') {
+            return Response.json({ predictions: [] });
+          }
+          return options.data ? options.data(url) : Response.json(NOT_OFFERED_BODY);
+        }
+        return healthyCoops(endpoint, url);
+      });
+      return http;
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(TODAY);
+      setupCoops();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      http?.restore();
+      http = undefined;
+    });
+
+    it('fails future_window before any datagetter call for an active Great Lakes station on high_low', async () => {
+      const h = installFake({});
+
+      const lstFuture = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9087044',
+        begin_date: '2026-09-23',
+        end_date: '2026-09-25',
+        interval: 'high_low',
+        datum: 'IGLD',
+      });
+      expect(lstFuture.isError).toBe(true);
+      expect(errorOf(lstFuture).code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(errorOf(lstFuture).data?.reason).toBe('future_window');
+      expect(callsTo(h, 'data')).toHaveLength(0);
+
+      const gmtFuture = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9087044',
+        begin_date: '2026-09-23',
+        end_date: '2026-09-25',
+        interval: 'high_low',
+        time_zone: 'gmt',
+      });
+      expect(gmtFuture.isError).toBe(true);
+      expect(errorOf(gmtFuture).data?.reason).toBe('future_window');
+      expect(callsTo(h, 'data')).toHaveLength(0);
+    });
+
+    it('preserves exact coastal high_low historical no_data, recent verified_data_lag, and retired post-removal behavior', async () => {
+      installFake({ details: { '9448794': '1995-05-17 23:00:00' } });
+
+      const historical = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2025-09-03',
+        end_date: '2025-09-05',
+        interval: 'high_low',
+      });
+      expect(errorOf(historical).code).toBe(JsonRpcErrorCode.NotFound);
+      expect(errorOf(historical).data?.reason).toBe('no_data');
+      expect(errorOf(historical).message).toBe(
+        "CO-OPS has no high_low data for station 9447130 in a window ending 2025-09-05. The window ends before the prior month, so it is not waiting on CO-OPS's monthly verification.",
+      );
+      expect(hintOf(historical)).toBe(
+        "The station's high_low record may begin after this window, or an outage may cover it. Request a later window for station 9447130.",
+      );
+
+      const recent = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2026-08-15',
+        end_date: '2026-09-10',
+        interval: 'high_low',
+      });
+      expect(errorOf(recent).code).toBe(JsonRpcErrorCode.NotFound);
+      expect(errorOf(recent).data?.reason).toBe('verified_data_lag');
+      expect(errorOf(recent).message).toBe(
+        'CO-OPS has published no high_low data for station 9447130 in the requested window.',
+      );
+
+      const retiredCoastal = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9448794',
+        begin_date: '2025-09-03',
+        end_date: '2025-09-05',
+        interval: 'high_low',
+      });
+      expect(errorOf(retiredCoastal).code).toBe(JsonRpcErrorCode.NotFound);
+      expect(errorOf(retiredCoastal).data?.reason).toBe('no_data');
+      expect(errorOf(retiredCoastal).message).toBe(
+        'Station 9448794 has no observations for the requested range. The gauge was removed on 1995-05-17.',
+      );
+      expect(hintOf(retiredCoastal)).toBe(
+        'Find a nearby active gauge with noaa_marine_find_stations, latitude 48.51, longitude -122.61, and types=["water_level"].',
+      );
+    });
+
+    it('falls through unchanged on high_low when waterlevels or historicwl catalogs cannot be read', async () => {
+      installFake({ catalogs: { waterlevels: 404 } });
+      const activeHistorical = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9087044',
+        begin_date: '2025-09-03',
+        end_date: '2025-09-05',
+        interval: 'high_low',
+        datum: 'IGLD',
+      });
+      expect(errorOf(activeHistorical).data?.reason).toBe('no_data');
+      expect(hintOf(activeHistorical)).toContain('Request a later window');
+
+      const activeRecent = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9087044',
+        begin_date: '2026-08-15',
+        end_date: '2026-09-10',
+        interval: 'high_low',
+        datum: 'IGLD',
+      });
+      expect(errorOf(activeRecent).data?.reason).toBe('verified_data_lag');
+
+      http?.restore();
+      setupCoops();
+      installFake({
+        catalogs: { historicwl: 404 },
+        data: () => noDatumResponse('MLLW', '9014081'),
+      });
+      const retiredDatum = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9014081',
+        begin_date: '2000-07-01',
+        end_date: '2000-07-03',
+        interval: 'high_low',
+      });
+      expect(errorOf(retiredDatum).data?.reason).toBe('datum_unavailable');
+    });
+
+    it('keeps station_not_found for an unknown station ID and no_gauge for a tide-only station on high_low', async () => {
+      const h = installFake({
+        data: (url) => {
+          const id = url.searchParams.get('station') ?? '';
+          if (id === '0000000') {
+            return new Response(
+              JSON.stringify({
+                error: { message: 'Wrong Station ID: Please submit a valid station ID' },
+              }),
+              { status: 400 },
+            );
+          }
+          return noDatumResponse('MLLW', id);
+        },
+      });
+
+      const unknown = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '0000000',
+        begin_date: '2025-09-03',
+        end_date: '2025-09-05',
+        interval: 'high_low',
+      });
+      expect(errorOf(unknown).code).toBe(JsonRpcErrorCode.NotFound);
+      expect(errorOf(unknown).data?.reason).toBe('station_not_found');
+      expect(catalogTypes(h)).not.toContain('historicwl');
+
+      const tideOnly = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '1611401',
+        begin_date: '2025-09-03',
+        end_date: '2025-09-05',
+        interval: 'high_low',
+      });
+      expect(errorOf(tideOnly).code).toBe(JsonRpcErrorCode.NotFound);
+      expect(errorOf(tideOnly).data?.reason).toBe('no_gauge');
+    });
+
+    it('keeps existing datum_unavailable and post-removal behavior for a retired Great Lakes station on non-high_low intervals', async () => {
+      installFake({
+        data: () => noDatumResponse('MLLW', '9014081'),
+        details: { '9014081': '2001-05-10 00:00:00' },
+      });
+
+      const preRemovalHourly = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9014081',
+        begin_date: '2000-07-01',
+        end_date: '2000-07-03',
+        interval: 'hourly',
+      });
+      expect(errorOf(preRemovalHourly).code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(errorOf(preRemovalHourly).data?.reason).toBe('datum_unavailable');
+      expect(errorOf(preRemovalHourly).message).toContain('2001-05-10');
+      expect(hintOf(preRemovalHourly)).toContain('IGLD');
+
+      const postRemovalHourly = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9014081',
+        begin_date: '2025-09-03',
+        end_date: '2025-09-05',
+        interval: 'hourly',
+      });
+      expect(errorOf(postRemovalHourly).code).toBe(JsonRpcErrorCode.NotFound);
+      expect(errorOf(postRemovalHourly).data?.reason).toBe('no_data');
+      expect(errorOf(postRemovalHourly).message).toBe(
+        'Station 9014081 has no observations for the requested range. The gauge was removed on 2001-05-10.',
+      );
+      expect(hintOf(postRemovalHourly)).toBe(
+        'Find a nearby active gauge with noaa_marine_find_stations, latitude 42.804165, longitude -82.46528, and types=["water_level"].',
+      );
+      expect(textOf(postRemovalHourly)).not.toContain('high_low');
+    });
+
+    it.each([
+      ['9087044', '2025-09-03', '2025-09-05', 'IGLD'],
+      ['9063020', '2025-09-03', '2025-09-05', 'LWD'],
+      ['9087044', '2026-08-15', '2026-09-10', 'STND'],
+    ] as const)(
+      'refuses active Great Lakes station %s (%s..%s, %s) on high_low with 0 datagetter calls and Great Lakes interval guidance',
+      async (station_id, begin_date, end_date, datum) => {
+        const h = installFake({});
+
+        const result = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id,
+          begin_date,
+          end_date,
+          interval: 'high_low',
+          datum,
+        });
+        const error = errorOf(result);
+        const hint = hintOf(result);
+        const text = textOf(result);
+
+        expect(result.isError).toBe(true);
+        expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+        expect(error.data?.reason).toBe('no_data');
+        expect(error.message).toContain(station_id);
+        expect(error.message).toContain('Great Lakes');
+        expect(error.message).toContain('high_low');
+        expect(hint).toContain('"hourly"');
+        expect(hint).toContain('"6min"');
+        expect(hint).toContain('"daily_mean"');
+        expect(hint).not.toContain('STND, IGLD, or LWD');
+        expect(hint).not.toContain('later window');
+        expect(hint).not.toContain('verif');
+        expect(hint).not.toContain('noaa_marine_find_stations');
+        expect(text).toContain('(reason no_data');
+        expect(text).toContain(`Recovery: ${hint}`);
+
+        expect(callsTo(h, 'data')).toHaveLength(0);
+        expect(catalogTypes(h)).toEqual(['waterlevels']);
+        expect(callsTo(h, 'details')).toHaveLength(0);
+        expect(callsTo(h, 'station')).toHaveLength(0);
+
+        // Cached waterlevels makes 0 upstream calls on a repeat refusal.
+        const second = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id,
+          begin_date,
+          end_date,
+          interval: 'high_low',
+          datum,
+        });
+        expect(errorOf(second).data?.reason).toBe('no_data');
+        expect(h.calls).toHaveLength(1);
+      },
+    );
+
+    it.each([
+      ['default MLLW', undefined, 'MLLW'],
+      ['NAVD', 'NAVD', 'NAVD'],
+      ['CRD', 'CRD', 'CRD'],
+    ] as const)(
+      'refuses active Great Lakes high_low under non-Great-Lakes datum (%s) with 0 datagetter calls and names STND, IGLD, and LWD',
+      async (_label, datum, expectedDatum) => {
+        const h = installFake({ data: () => noDatumResponse(expectedDatum, '9087044') });
+
+        const result = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id: '9087044',
+          begin_date: '2025-09-03',
+          end_date: '2025-09-05',
+          interval: 'high_low',
+          ...(datum ? { datum } : {}),
+        });
+        const error = errorOf(result);
+        const hint = hintOf(result);
+        const text = textOf(result);
+
+        expect(result.isError).toBe(true);
+        expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+        expect(error.data?.reason).toBe('no_data');
+        expect(hint).toContain('"hourly"');
+        expect(hint).toContain('"6min"');
+        expect(hint).toContain('"daily_mean"');
+        expect(hint).toContain('STND');
+        expect(hint).toContain('IGLD');
+        expect(hint).toContain('LWD');
+        expect(hint).toContain(expectedDatum);
+        expect(text).toContain('(reason no_data');
+        expect(text).toContain(`Recovery: ${hint}`);
+        expect(callsTo(h, 'data')).toHaveLength(0);
+        expect(catalogTypes(h)).toEqual(['waterlevels']);
+      },
+    );
+
+    it('spends 0 extra catalog calls on coastal high_low once waterlevels is cached', async () => {
+      const h = installFake({
+        data: (url) =>
+          url.searchParams.get('product') === 'high_low'
+            ? Response.json({
+                metadata: { name: 'Seattle' },
+                data: [
+                  { t: '2025-09-03 00:30', v: '8.784', ty: 'H ', f: '0,0' },
+                  { t: '2025-09-03 08:12', v: '0.349', ty: 'LL', f: '0,0' },
+                ],
+              })
+            : Response.json({ predictions: [] }),
+      });
+
+      const first = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2025-09-03',
+        end_date: '2025-09-03',
+        interval: 'high_low',
+      });
+      expect(first.isError).toBeFalsy();
+      expect(catalogTypes(h)).toEqual(['waterlevels']);
+
+      const second = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9447130',
+        begin_date: '2025-09-04',
+        end_date: '2025-09-04',
+        interval: 'high_low',
+      });
+      expect(second.isError).toBeFalsy();
+      // Still only the single initial waterlevels catalog read.
+      expect(catalogTypes(h)).toEqual(['waterlevels']);
+    });
+
+    it('propagates caller cancellation during the high_low waterlevels pre-check with 0 datagetter calls', async () => {
+      const caller = new AbortController();
+      http = installCoopsFake((endpoint) => {
+        if (endpoint === 'catalog') {
+          caller.abort(new DOMException('Client cancelled', 'AbortError'));
+          return new Response('upstream down', { status: 503 });
+        }
+        return Response.json(NOT_OFFERED_BODY);
+      });
+      const ctx = createMockContext({
+        errors: noaaMarineGetWaterLevel.errors,
+        signal: caller.signal,
+      });
+      const input = noaaMarineGetWaterLevel.input.parse({
+        station_id: '9087044',
+        begin_date: '2025-09-03',
+        end_date: '2025-09-05',
+        interval: 'high_low',
+        datum: 'IGLD',
+      });
+
+      await expect(noaaMarineGetWaterLevel.handler(input, ctx)).rejects.toBeInstanceOf(Error);
+      expect(callsTo(http, 'data')).toHaveLength(0);
+    });
+
+    it('catches retired Great Lakes station 9014081 on product_not_offered (pre-removal and no-removal-date) without eagerly fetching historicwl', async () => {
+      const h = installFake({
+        details: { '9014081': '2001-05-10 00:00:00' },
+      });
+
+      const preRemoval = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9014081',
+        begin_date: '2000-07-01',
+        end_date: '2000-07-03',
+        interval: 'high_low',
+        datum: 'IGLD',
+      });
+      const error = errorOf(preRemoval);
+      const hint = hintOf(preRemoval);
+      const text = textOf(preRemoval);
+
+      expect(preRemoval.isError).toBe(true);
+      expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+      expect(error.data?.reason).toBe('no_data');
+      expect(error.message).toContain('Great Lakes');
+      expect(error.message).toContain('high_low');
+      expect(error.message).toContain('2001-05-10');
+      expect(hint).toContain('"hourly"');
+      expect(hint).toContain('"6min"');
+      expect(hint).toContain('"daily_mean"');
+      expect(hint).not.toContain('STND, IGLD, or LWD');
+      expect(hint).not.toContain('later window');
+      expect(hint).not.toContain('noaa_marine_find_stations');
+      expect(text).toContain('(reason no_data');
+      expect(text).toContain(`Recovery: ${hint}`);
+
+      // Pre-check reads only waterlevels; historicwl is fetched ONLY after datagetter fails.
+      const callOrder = h.calls.map((c) => {
+        const ep = coopsEndpoint(c.request.url);
+        if (ep === 'catalog') return `catalog:${new URL(c.request.url).searchParams.get('type')}`;
+        return ep;
+      });
+      const firstDataIdx = callOrder.indexOf('data');
+      const historicIdx = callOrder.indexOf('catalog:historicwl');
+      expect(callOrder[0]).toBe('catalog:waterlevels');
+      expect(firstDataIdx).toBeGreaterThan(0);
+      expect(historicIdx).toBeGreaterThan(firstDataIdx);
+
+      // Recent window when details.json has no removal date still fails no_data, not verified_data_lag.
+      http?.restore();
+      setupCoops();
+      installFake({});
+      const recentNoRemoval = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9014081',
+        begin_date: '2026-08-15',
+        end_date: '2026-09-10',
+        interval: 'high_low',
+        datum: 'IGLD',
+      });
+      expect(errorOf(recentNoRemoval).code).toBe(JsonRpcErrorCode.NotFound);
+      expect(errorOf(recentNoRemoval).data?.reason).toBe('no_data');
+      expect(errorOf(recentNoRemoval).message).toContain('Great Lakes');
+      expect(hintOf(recentNoRemoval)).toContain('"hourly"');
+      expect(hintOf(recentNoRemoval)).toContain('"daily_mean"');
+      expect(hintOf(recentNoRemoval)).not.toContain('verif');
+    });
+
+    it('catches retired Great Lakes station 9014081 on datum_unavailable (pre-removal, default MLLW) with Great Lakes high_low and datum guidance', async () => {
+      const h = installFake({
+        data: () => noDatumResponse('MLLW', '9014081'),
+        details: { '9014081': '2001-05-10 00:00:00' },
+      });
+
+      const result = await runToolContract(noaaMarineGetWaterLevel, {
+        station_id: '9014081',
+        begin_date: '2000-07-01',
+        end_date: '2000-07-03',
+        interval: 'high_low',
+      });
+      const error = errorOf(result);
+      const hint = hintOf(result);
+      const text = textOf(result);
+
+      expect(result.isError).toBe(true);
+      expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+      expect(error.data?.reason).toBe('no_data');
+      expect(error.message).toContain('Great Lakes');
+      expect(error.message).toContain('high_low');
+      expect(error.message).toContain('2001-05-10');
+      expect(hint).toContain('"hourly"');
+      expect(hint).toContain('"6min"');
+      expect(hint).toContain('"daily_mean"');
+      expect(hint).toContain('STND');
+      expect(hint).toContain('IGLD');
+      expect(hint).toContain('LWD');
+      expect(hint).toContain('MLLW');
+      expect(text).toContain('(reason no_data');
+      expect(text).toContain(`Recovery: ${hint}`);
+      expect(catalogTypes(h)).toEqual(['waterlevels', 'historicwl']);
+    });
+
+    it.each([
+      ['product_not_offered with IGLD', 'IGLD', false],
+      ['datum_unavailable with default MLLW', undefined, true],
+    ] as const)(
+      'catches retired Great Lakes station 9014081 post-removal (%s), noting removal date without advising high_low at a nearby gauge',
+      async (_label, datum, expectDatumGuidance) => {
+        installFake({
+          data: () =>
+            datum ? Response.json(NOT_OFFERED_BODY) : noDatumResponse('MLLW', '9014081'),
+          details: { '9014081': '2001-05-10 00:00:00' },
+        });
+
+        const result = await runToolContract(noaaMarineGetWaterLevel, {
+          station_id: '9014081',
+          begin_date: '2025-09-03',
+          end_date: '2025-09-05',
+          interval: 'high_low',
+          ...(datum ? { datum } : {}),
+        });
+        const error = errorOf(result);
+        const hint = hintOf(result);
+        const text = textOf(result);
+
+        expect(result.isError).toBe(true);
+        expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+        expect(error.data?.reason).toBe('no_data');
+        expect(error.message).toContain('2001-05-10');
+        expect(error.message).toContain('Great Lakes');
+        expect(error.message).toContain('high_low');
+        expect(hint).toContain('noaa_marine_find_stations');
+        expect(hint).toContain('latitude 42.804165, longitude -82.46528');
+        expect(hint).toContain('no high_low');
+        expect(hint).toContain('"hourly"');
+        expect(hint).toContain('"6min"');
+        expect(hint).toContain('"daily_mean"');
+        if (expectDatumGuidance) {
+          expect(hint).toContain('STND');
+          expect(hint).toContain('IGLD');
+          expect(hint).toContain('LWD');
+          expect(hint).toContain('MLLW');
+        } else {
+          expect(hint).not.toContain('STND, IGLD, or LWD');
+        }
+        expect(text).toContain('2001-05-10');
+        expect(text).toContain('noaa_marine_find_stations');
+        expect(text).toContain('no high_low');
+        expect(text).toContain('"hourly"');
+        expect(text).toContain('"6min"');
+        expect(text).toContain('"daily_mean"');
+        if (expectDatumGuidance) {
+          expect(text).toContain('STND');
+          expect(text).toContain('IGLD');
+          expect(text).toContain('LWD');
+        }
+        expect(text).toContain('(reason no_data');
+      },
+    );
+
+    it('documents that Great Lakes stations publish no high_low data in descriptions and error contracts', () => {
+      const intervalDesc = noaaMarineGetWaterLevel.input.shape.interval.description ?? '';
+      const noDataWhen =
+        noaaMarineGetWaterLevel.errors?.find((e) => e.reason === 'no_data')?.when ?? '';
+      const lagWhen =
+        noaaMarineGetWaterLevel.errors?.find((e) => e.reason === 'verified_data_lag')?.when ?? '';
+
+      expect(noaaMarineGetWaterLevel.description).toContain('no high_low');
+      expect(intervalDesc).toContain('no high_low');
+      expect(intervalDesc).toContain('Great Lakes');
+      expect(noDataWhen).toContain('high_low');
+      expect(noDataWhen).toContain('Great Lakes');
+      expect(lagWhen).toContain('high_low');
+      expect(lagWhen).toContain('Great Lakes');
     });
   });
 });

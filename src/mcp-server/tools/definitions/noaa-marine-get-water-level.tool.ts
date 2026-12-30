@@ -13,6 +13,7 @@ import {
   datumZeroAboveStnd,
   FLOOD_LEVEL_KEYS,
   type FloodLevelKey,
+  type GaugeLookup,
   getCoopsService,
   isCoopsBodyError,
   isCoopsThrottled,
@@ -34,7 +35,7 @@ import {
 import { pageDisclosure, pageNotice, pagePairedRows } from '@/services/coops/row-page.js';
 import { extractDatumEpoch } from '@/services/coops/station-disclaimers.js';
 import type { TopTenWaterLevelsRead } from '@/services/coops/top-ten-water-levels.js';
-import type { CoopsPredictionRow } from '@/services/coops/types.js';
+import type { CoopsPredictionRow, CoopsStation } from '@/services/coops/types.js';
 
 /** The observed water-level cadences this tool serves, one CO-OPS product each. */
 type WaterLevelInterval = '6min' | 'hourly' | 'high_low' | 'daily_mean';
@@ -113,6 +114,41 @@ const WATER_LEVEL_INTERVALS: Record<WaterLevelInterval, WaterLevelIntervalSpec> 
 async function isGreatLakesStation(stationId: string, ctx: Context): Promise<boolean | undefined> {
   const station = await getCoopsService().findStation('waterlevels', stationId, ctx);
   return station ? Boolean(station.greatlakes) : undefined;
+}
+
+/** Datums CO-OPS accepts at Great Lakes water-level stations. */
+const GREAT_LAKES_DATUMS: ReadonlySet<WaterLevelDatum> = new Set(['STND', 'IGLD', 'LWD']);
+
+/** Whether a catalog lookup positively identified a Great Lakes gauge (active or retired). */
+function isGreatLakesGauge(gauge: GaugeLookup): boolean {
+  return (gauge.kind === 'gauge' || gauge.kind === 'retired') && gauge.station?.greatlakes === true;
+}
+
+type GreatLakesHighLowRetirement =
+  | { kind: 'pre_removal'; note: string }
+  | { kind: 'post_removal'; note: string; station: CoopsStation | undefined };
+
+/**
+ * Message and recovery hint when a confirmed Great Lakes station is queried with
+ * `interval="high_low"`, which CO-OPS does not publish at Great Lakes gauges. When the
+ * window starts wholly after a confirmed removal date, keeps the nearby-gauge search while
+ * warning against `high_low` at Great Lakes gauges.
+ */
+function greatLakesHighLowFailure(
+  stationId: string,
+  datum: WaterLevelDatum,
+  retirement?: GreatLakesHighLowRetirement,
+): { hint: string; message: string } {
+  const note = retirement?.note ?? '';
+  const datumClause = GREAT_LAKES_DATUMS.has(datum)
+    ? ''
+    : `, with datum STND, IGLD, or LWD (Great Lakes stations do not carry ${datum})`;
+  const message = `Station ${stationId} is a Great Lakes station, and CO-OPS publishes no high_low water-level data at Great Lakes stations.${note}`;
+  const hint =
+    retirement?.kind === 'post_removal'
+      ? `${retiredGaugeHint(retirement.station)} CO-OPS publishes no high_low water-level data at Great Lakes gauges, so request interval "hourly" or "6min" for extremes or "daily_mean" for daily levels${datumClause}.`
+      : `Use interval "hourly" or "6min" to read extremes for station ${stationId}, or "daily_mean" for daily water levels${datumClause}.`;
+  return { hint, message };
 }
 
 /**
@@ -230,7 +266,7 @@ function topTenNotice(
 
 export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
   title: 'Get Water Level',
-  description: `Observed water level, real-time or historical, for a CO-OPS water-level station, paired with tide predictions for the same period so the residual (observed − predicted) shows storm surge when positive and anomalous drawdown when negative. The interval selects the cadence: 6min (default) is the full curve, hourly and high_low cover months to a year of the same series at far fewer rows, and daily_mean serves Great Lakes stations only. Each interval carries its own CO-OPS range ceiling — 31 days for 6min, 365 for hourly and high_low, 3655 for daily_mean — rejected locally before the call, and only 6min and hourly report a residual. Observations and predictions are fetched independently, so when the prediction series is empty, predictions_status says whether CO-OPS has none for this station and range or the prediction fetch failed — the observed series returns either way, and residual_summary is present only when both series are and the cadence supports the join. The station metadata read also returns flood_thresholds on the requested datum and units, datum_epoch for tidal datums (MLLW, MLW, MSL, MTL, MHW, MHHW) when published, and any station_disclaimers CO-OPS attaches to the gauge; on failure, one notice explains their absence. Pass include_records: true to also fetch up to ten historical highest water levels (highest_water_levels) for the station on the requested datum and units (peak times are always GMT regardless of time_zone, and "00:00" may indicate an unknown peak time). A sensor outage leaves slots with no reading; those slots are dropped and counted in gaps_dropped (spring daylight-saving 02:00 blanks at DST-observing stations are not counted), and under time_zone "lst_ldt" CO-OPS omits the first (daylight-time) 01:00 hour on autumn clock-back dates with a notice pointing to time_zone "gmt" — so the observed series is continuous across the range only when both gaps_dropped and any clock-back notice are absent. Rows CO-OPS flagged as inferred carry inferred: true and are counted in inferred_count. Each call returns up to limit observations from offset, with the predictions in their time span; a range of at most limit observations returns whole, and a longer one reports rows_matched, rows_returned, and next_offset, the offset that reaches the rest. For annual high-tide flooding day counts, meteorological-year flood outlooks, and decadal sea-level-rise flood projections, use noaa_marine_get_flood_days. Use noaa_marine_find_stations first to resolve a station name or location to a valid station ID.`,
+  description: `Observed water level, real-time or historical, for a CO-OPS water-level station, paired with tide predictions for the same period so the residual (observed − predicted) shows storm surge when positive and anomalous drawdown when negative. The interval selects the cadence: 6min (default) is the full curve, hourly and high_low cover months to a year of the same series at far fewer rows (CO-OPS publishes no high_low data at Great Lakes stations), and daily_mean serves Great Lakes stations only. Each interval carries its own CO-OPS range ceiling — 31 days for 6min, 365 for hourly and high_low, 3655 for daily_mean — rejected locally before the call, and only 6min and hourly report a residual. Observations and predictions are fetched independently, so when the prediction series is empty, predictions_status says whether CO-OPS has none for this station and range or the prediction fetch failed — the observed series returns either way, and residual_summary is present only when both series are and the cadence supports the join. The station metadata read also returns flood_thresholds on the requested datum and units, datum_epoch for tidal datums (MLLW, MLW, MSL, MTL, MHW, MHHW) when published, and any station_disclaimers CO-OPS attaches to the gauge; on failure, one notice explains their absence. Pass include_records: true to also fetch up to ten historical highest water levels (highest_water_levels) for the station on the requested datum and units (peak times are always GMT regardless of time_zone, and "00:00" may indicate an unknown peak time). A sensor outage leaves slots with no reading; those slots are dropped and counted in gaps_dropped (spring daylight-saving 02:00 blanks at DST-observing stations are not counted), and under time_zone "lst_ldt" CO-OPS omits the first (daylight-time) 01:00 hour on autumn clock-back dates with a notice pointing to time_zone "gmt" — so the observed series is continuous across the range only when both gaps_dropped and any clock-back notice are absent. Rows CO-OPS flagged as inferred carry inferred: true and are counted in inferred_count. Each call returns up to limit observations from offset, with the predictions in their time span; a range of at most limit observations returns whole, and a longer one reports rows_matched, rows_returned, and next_offset, the offset that reaches the rest. For annual high-tide flooding day counts, meteorological-year flood outlooks, and decadal sea-level-rise flood projections, use noaa_marine_get_flood_days. Use noaa_marine_find_stations first to resolve a station name or location to a valid station ID.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -268,7 +304,7 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
       .enum(['6min', 'hourly', 'high_low', 'daily_mean'])
       .default('6min')
       .describe(
-        'Observed cadence. 6min (default) is the full curve, 31 days per request, the only one carrying a quality flag. hourly is hourly heights, 365 days per request, and reports a residual against the hourly prediction series. high_low is the observed high and low waters with their H/HH/L/LL classification, 365 days per request, and reports no residual because observed extremes do not fall on predicted extreme times. daily_mean is the daily mean water level, 3655 days per request, published at Great Lakes stations only and with no paired prediction series; a coastal station comes back as great_lakes_only.',
+        'Observed cadence. 6min (default) is the full curve, 31 days per request, the only one carrying a quality flag. hourly is hourly heights, 365 days per request, and reports a residual against the hourly prediction series. high_low is the observed high and low waters with their H/HH/L/LL classification, 365 days per request, and reports no residual because observed extremes do not fall on predicted extreme times; CO-OPS publishes no high_low data at Great Lakes stations (fails with no_data — use hourly or 6min for extremes, or daily_mean for daily levels). daily_mean is the daily mean water level, 3655 days per request, published at Great Lakes stations only and with no paired prediction series; a coastal station comes back as great_lakes_only.',
       ),
     offset: offsetSchema(
       'Row offset into the matched observation series, for reading a range longer than one page. 0 (default) starts at the first row; pass the next_offset from a previous call to continue. An offset past the last row returns an empty page rather than an error.',
@@ -552,7 +588,7 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
     {
       reason: 'no_data',
       code: JsonRpcErrorCode.NotFound,
-      when: 'Station exists but has no observed water-level data for the date range, including a window wholly after gauge removal or a verified-product window ending before the prior month.',
+      when: 'Station exists but has no observed water-level data for the date range, including a window wholly after gauge removal, a verified-product window ending before the prior month, or interval="high_low" at a Great Lakes station (which CO-OPS does not publish).',
       recovery:
         'The station may be offline, or its record may begin after the window. Try a different date range or station.',
     },
@@ -580,7 +616,7 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
     {
       reason: 'verified_data_lag',
       code: JsonRpcErrorCode.NotFound,
-      when: 'The hourly, high_low, or daily_mean product reported no coverage for a window ending on or after the first day of the prior month, which CO-OPS may not have verified yet. A window confirmed to start after gauge removal returns no_data.',
+      when: 'The hourly, high_low, or daily_mean product reported no coverage for a window ending on or after the first day of the prior month, which CO-OPS may not have verified yet. A window confirmed to start after gauge removal, or interval="high_low" at a Great Lakes station, returns no_data.',
       recovery:
         'CO-OPS verifies these products monthly, for the prior month, so request a window ending before the first day of the prior month — or use interval "6min", whose preliminary data reaches the present.',
     },
@@ -643,11 +679,18 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
     }
 
     const svc = getCoopsService();
+    const failGreatLakesHighLow = (retirement?: GreatLakesHighLowRetirement): never => {
+      const failure = greatLakesHighLowFailure(input.station_id, input.datum, retirement);
+      throw ctx.fail('no_data', failure.message, { recovery: { hint: failure.hint } });
+    };
     const retirementNote = async (purpose: 'datum' | 'retirement') => {
       const gauge = await svc.lookupGauge(input.station_id, ctx, purpose);
       if (gauge.kind !== 'retired') return { gauge, note: '' };
       const note = ` The gauge was removed on ${gauge.removedDate}.`;
       if (range.beginDate > gauge.removedDate.replaceAll('-', '')) {
+        if (input.interval === 'high_low' && isGreatLakesGauge(gauge)) {
+          failGreatLakesHighLow({ kind: 'post_removal', note, station: gauge.station });
+        }
         throw ctx.fail(
           'no_data',
           `Station ${input.station_id} has no observations for the requested range.${note}`,
@@ -658,14 +701,15 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
     };
 
     /*
-     * CO-OPS answers daily_mean at a coastal station with an HTTP 400 naming the Great Lakes
-     * restriction, which the catalog already knows — refuse it here so the call is not spent,
-     * and only when the catalog positively says the station is coastal. A catalog that could
-     * not be read falls through to CO-OPS, whose rejection classifies to the same reason.
+     * CO-OPS restricts two coarse water-level products by region — `daily_mean` is Great Lakes
+     * only, and `high_low` is never published at Great Lakes stations. The active `waterlevels`
+     * catalog already marks both, so refuse confirmed mismatches before spending datagetter
+     * calls (without eagerly reading `historicwl`, which the failure path consults for retired
+     * gauges). An unreadable or non-matching catalog falls through to CO-OPS unchanged.
      */
-    if (spec.product === 'daily_mean') {
+    if (spec.product === 'daily_mean' || spec.product === 'high_low') {
       const greatLakes = await isGreatLakesStation(input.station_id, ctx);
-      if (greatLakes === false) {
+      if (spec.product === 'daily_mean' && greatLakes === false) {
         throw ctx.fail(
           'great_lakes_only',
           `Station ${input.station_id} is a coastal station, and CO-OPS publishes the daily_mean water-level product at Great Lakes stations only.`,
@@ -675,6 +719,9 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
             },
           },
         );
+      }
+      if (spec.product === 'high_low' && greatLakes === true) {
+        failGreatLakesHighLow();
       }
     }
 
@@ -716,9 +763,10 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
               { recovery: { hint: noGaugeHint(input.station_id, gauge.tideStation) } },
             );
           }
-          const greatLakes =
-            (gauge.kind === 'gauge' || gauge.kind === 'retired') &&
-            gauge.station?.greatlakes === true;
+          const greatLakes = isGreatLakesGauge(gauge);
+          if (input.interval === 'high_low' && greatLakes) {
+            failGreatLakesHighLow({ kind: 'pre_removal', note });
+          }
           throw ctx.fail(
             'datum_unavailable',
             `Station ${input.station_id} does not carry datum ${input.datum}.${note}`,
@@ -737,7 +785,10 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
             `CO-OPS publishes the daily_mean water-level product at Great Lakes stations only, and rejected station ${input.station_id} as coastal.`,
           );
         }
-        const { note } = await retirementNote('retirement');
+        const { gauge, note } = await retirementNote('retirement');
+        if (input.interval === 'high_low' && isGreatLakesGauge(gauge)) {
+          failGreatLakesHighLow({ kind: 'pre_removal', note });
+        }
         /*
          * CO-OPS says a product "may not be offered at this station at the requested time" both
          * for a coarser-product window it has not verified yet — it verifies those monthly, for
@@ -863,7 +914,10 @@ export const noaaMarineGetWaterLevel = tool('noaa_marine_get_water_level', {
 
     if (!maxObserved || !minObserved) {
       const totalBlanks = realGapsDropped + springDstBlanks;
-      const { note } = await retirementNote('retirement');
+      const { gauge, note } = await retirementNote('retirement');
+      if (input.interval === 'high_low' && isGreatLakesGauge(gauge) && totalBlanks === 0) {
+        failGreatLakesHighLow({ kind: 'pre_removal', note });
+      }
       throw ctx.fail(
         'no_data',
         (totalBlanks > 0
