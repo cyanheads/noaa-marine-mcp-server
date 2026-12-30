@@ -1,0 +1,48 @@
+{
+  "count": 5,
+  "MetYearAnnualOutlook": [
+    {
+      "stnId": "9439040",
+      "stnName": "Astoria, OR",
+      "lat": "46.207306",
+      "lon": "-123.7683",
+      "metYear": 2019
+    },
+    {
+      "stnId": "9439040",
+      "stnName": "Astoria, OR",
+      "lat": "46.207306",
+      "lon": "-123.7683",
+      "metYear": 2020
+    },
+    {
+      "stnId": "9439040",
+      "stnName": "Astoria, OR",
+      "lat": "46.207306",
+      "lon": "-123.7683",
+      "metYear": 2021
+    },
+    {
+      "stnId": "9439040",
+      "stnName": "Astoria, OR",
+      "lat": "46.207306",
+      "lon": "-123.7683",
+      "metYear": 2025,
+      "highConf": 9,
+      "lowConf": 1,
+      "projectDate": "2025-06-24",
+      "projectMethod": "No temporal trend with ENSO Sensitivity"
+    },
+    {
+      "stnId": "9439040",
+      "stnName": "Astoria, OR",
+      "lat": "46.207306",
+      "lon": "-123.7683",
+      "metYear": 2026,
+      "highConf": 24,
+      "lowConf": 16,
+      "projectDate": "2026-06-24",
+      "projectMethod": "No temporal trend with ENSO Sensitivity"
+    }
+  ]
+}

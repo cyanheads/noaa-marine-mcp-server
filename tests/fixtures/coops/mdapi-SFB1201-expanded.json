@@ -1,0 +1,283 @@
+{
+  "count": 1,
+  "units": null,
+  "stations": [
+    {
+      "project": "San Francisco Bay 2012-2013 Current Survey",
+      "deployed": "2012-05-19 18:58:00",
+      "retrieved": "2012-09-11 01:18:00",
+      "timezone_offset": "-8",
+      "observedst": true,
+      "project_type": "Survey",
+      "noaachart": null,
+      "deployments": {
+        "units": "meters",
+        "flood_direction_degrees": 65.0,
+        "orientation": "up",
+        "sensor_depth": null,
+        "depth": 64.0,
+        "measured_depth": 64.0,
+        "height_from_bottom": 4.0,
+        "sample_interval": 600,
+        "ping_int": null,
+        "first_good_data": "2012-05-19 19:08:00",
+        "last_good_data": "2012-07-19 23:58:00",
+        "deployments": [
+          {
+            "id": "SFB1201",
+            "deployed": "2012-05-19 18:58:00",
+            "retrieved": "2012-09-11 01:18:00",
+            "lat": 37.8106,
+            "lng": -122.502,
+            "instrument_id": 16228,
+            "instrument_desc": "tRDI Workhorse ADCP",
+            "real_time_bin": null,
+            "serial_num": "4930",
+            "frequency": "300",
+            "nbr_beams": "4"
+          }
+        ],
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/SFB1201/deployments.json"
+      },
+      "bins": {
+        "nbr_of_bins": 26,
+        "max_pics_bin": 26,
+        "units": "meters",
+        "bin_size": 2.0,
+        "center_bin_1_dist": 4.22,
+        "real_time_bin": null,
+        "bins": [
+          {
+            "num": 1,
+            "depth": 55.78,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 2,
+            "depth": 53.77,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 3,
+            "depth": 51.79,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 4,
+            "depth": 49.77,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 5,
+            "depth": 47.79,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 6,
+            "depth": 45.78,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 7,
+            "depth": 43.77,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 8,
+            "depth": 41.79,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 9,
+            "depth": 39.78,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 10,
+            "depth": 37.8,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 11,
+            "depth": 35.78,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 12,
+            "depth": 33.77,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 13,
+            "depth": 31.79,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 14,
+            "depth": 29.78,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 15,
+            "depth": 27.77,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 16,
+            "depth": 25.79,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 17,
+            "depth": 23.77,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 18,
+            "depth": 21.79,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 19,
+            "depth": 19.78,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 20,
+            "depth": 17.77,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 21,
+            "depth": 15.79,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 22,
+            "depth": 13.78,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 23,
+            "depth": 11.77,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 24,
+            "depth": 9.78,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 25,
+            "depth": 7.77,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          },
+          {
+            "num": 26,
+            "depth": 5.79,
+            "distance": null,
+            "qc_flag": 1,
+            "ping_int": null,
+            "is_pics": false
+          }
+        ],
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/SFB1201/bins.json"
+      },
+      "harmonicConstituents": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/SFB1201/harcon.json"
+      },
+      "height_from_bottom": 4.0,
+      "center_bin_1_dist": 4.22,
+      "id": "SFB1201",
+      "name": "San Francisco Bay Entrance",
+      "lat": 37.8106,
+      "lng": -122.502,
+      "affiliations": "",
+      "portscode": "",
+      "products": {
+        "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/SFB1201/products.json"
+      },
+      "disclaimers": null,
+      "notices": null,
+      "self": "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/SFB1201.json",
+      "expand": "deployments,bins,harcon",
+      "tideType": ""
+    }
+  ],
+  "self": null
+}

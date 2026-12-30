@@ -1,0 +1,79 @@
+{
+  "current_predictions": {
+    "units": "feet, knots",
+    "cp": [
+      {
+        "Type": "slack",
+        "meanFloodDir": 281,
+        "Bin": "14",
+        "meanEbbDir": 101,
+        "Time": "2026-12-26 00:08",
+        "Depth": "55",
+        "Velocity_Major": 0
+      },
+      {
+        "Type": "ebb",
+        "meanFloodDir": 281,
+        "Bin": "14",
+        "meanEbbDir": 101,
+        "Time": "2026-12-26 03:13",
+        "Depth": "55",
+        "Velocity_Major": -1.07
+      },
+      {
+        "Type": "slack",
+        "meanFloodDir": 281,
+        "Bin": "14",
+        "meanEbbDir": 101,
+        "Time": "2026-12-26 06:09",
+        "Depth": "55",
+        "Velocity_Major": -0.01
+      },
+      {
+        "Type": "flood",
+        "meanFloodDir": 281,
+        "Bin": "14",
+        "meanEbbDir": 101,
+        "Time": "2026-12-26 09:32",
+        "Depth": "55",
+        "Velocity_Major": 1.89
+      },
+      {
+        "Type": "slack",
+        "meanFloodDir": 281,
+        "Bin": "14",
+        "meanEbbDir": 101,
+        "Time": "2026-12-26 13:34",
+        "Depth": "55",
+        "Velocity_Major": 0
+      },
+      {
+        "Type": "ebb",
+        "meanFloodDir": 281,
+        "Bin": "14",
+        "meanEbbDir": 101,
+        "Time": "2026-12-26 16:35",
+        "Depth": "55",
+        "Velocity_Major": -1.08
+      },
+      {
+        "Type": "slack",
+        "meanFloodDir": 281,
+        "Bin": "14",
+        "meanEbbDir": 101,
+        "Time": "2026-12-26 19:17",
+        "Depth": "55",
+        "Velocity_Major": 0
+      },
+      {
+        "Type": "flood",
+        "meanFloodDir": 281,
+        "Bin": "14",
+        "meanEbbDir": 101,
+        "Time": "2026-12-26 21:55",
+        "Depth": "55",
+        "Velocity_Major": 1.21
+      }
+    ]
+  }
+}

@@ -1,6 +1,6 @@
 /**
  * @fileoverview Tests for the place-name check on CO-OPS `station_id` inputs: the helper's value
- * table at its own seam, then one wiring case per side for each of the four CO-OPS-ID tools,
+ * table at its own seam, then one wiring case per side for each of the five CO-OPS-ID tools,
  * driven through the contract runner against the CO-OPS HTTP fake.
  * @module tests/mcp-server/tools/station-name-guard.test
  */
@@ -51,6 +51,12 @@ describe('stationNameGuard', () => {
     expect(stationNameGuard('-_-', 'current')?.hint).toBe(
       'Call noaa_marine_find_stations with a place name as query, or with a latitude and longitude, and types: ["current"], then call again with a station ID it returns whose bins[] report a harmonic prediction_class.',
     );
+    expect(stationNameGuard('-_-', 'tide')?.hint).toBe(
+      'Call noaa_marine_find_stations with a place name as query, or with a latitude and longitude, and types: ["tide"], then call again with a station ID it returns.',
+    );
+    expect(stationNameGuard('Seattle', 'water_level')?.hint).toBe(
+      'Call noaa_marine_find_stations with query: "Seattle" and types: ["water_level"], then call again with a station ID it returns. If no station carries that name, geocode the place and call noaa_marine_find_stations with its latitude and longitude and types: ["water_level"].',
+    );
   });
 
   it('steers a current-station search past weak-and-variable stations, which publish no predictions', () => {
@@ -60,6 +66,24 @@ describe('stationNameGuard', () => {
       'Call noaa_marine_find_stations with query: "Elliott Bay" and types: ["current"], then call again with a station ID it returns whose bins[] report a harmonic prediction_class. If no station carries that name, geocode the place and call noaa_marine_find_stations with its latitude and longitude and types: ["current"].',
     );
     expect(stationNameGuard('Elliott-Bay', 'tide')?.hint).not.toContain('prediction_class');
+  });
+
+  it('routes observed_current to source: "coops" omitting types and naming observed_currents: true and Survey bin', () => {
+    expect(stationNameGuard('Miami', 'observed_current')).toEqual({
+      message:
+        '"Miami" is a place name, not a CO-OPS station ID — every CO-OPS station ID contains a digit.',
+      hint: 'Call noaa_marine_find_stations with query: "Miami" and source: "coops" (omit types so meter-only stations stay visible), then call again with a station ID carrying observed_currents: true (e.g. cb0102, mi0101), or use a historical Survey station ID (e.g. PUG1701) with an explicit bin. If no station carries that name, geocode the place and call noaa_marine_find_stations with its latitude and longitude and source: "coops" (omitting types).',
+    });
+    expect(stationNameGuard('Elliott-Bay', 'observed_current')?.hint).toContain(
+      'query: "Elliott Bay" and source: "coops"',
+    );
+    expect(stationNameGuard('-_-', 'observed_current')).toEqual({
+      message:
+        '"-_-" is a place name, not a CO-OPS station ID — every CO-OPS station ID contains a digit.',
+      hint: 'Call noaa_marine_find_stations with a place name as query, or with a latitude and longitude, and source: "coops" (omit types so meter-only stations stay visible), then call again with a station ID carrying observed_currents: true (e.g. cb0102, mi0101), or use a historical Survey station ID (e.g. PUG1701) with an explicit bin.',
+    });
+    expect(stationNameGuard('cb0102', 'observed_current')).toBeUndefined();
+    expect(stationNameGuard('PUG1701', 'observed_current')).toBeUndefined();
   });
 
   it.each(['9447130', 'ACT4176', 'PUG1515', 'XQZ1234', '9999990', 'a1'])(
@@ -191,6 +215,112 @@ describe.each(TOOLS)('$name station_id place-name check', ({ run, kind, endpoint
       expect(callsTo(http, endpoint).length).toBeGreaterThan(0);
       expect(callsTo(http, endpoint)[0]?.searchParams.get('station')).toBe('XQZ1234');
       expect(error.data?.reason).toBe('station_not_found');
+    } finally {
+      http.restore();
+    }
+  });
+});
+
+describe('noaa_marine_get_currents (series="observed") station_id place-name check (#82)', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    initCoopsService(null as any, null as any, { applicationId: 'test' });
+  });
+
+  it.each([
+    ['Miami', 'Miami'],
+    ['Elliott-Bay', 'Elliott Bay'],
+  ])(
+    'rejects %s with observed-mode recovery hint before any CO-OPS request',
+    async (stationId, query) => {
+      const http = installCoopsFake(
+        (endpoint, url) =>
+          new Response(`Unexpected CO-OPS ${endpoint} request: ${url}`, { status: 418 }),
+      );
+      try {
+        const result = await runToolContract(noaaMarineGetCurrents, {
+          station_id: stationId,
+          begin_date: '2026-12-26',
+          end_date: '2026-12-26',
+          series: 'observed',
+        });
+        const { error } = result.structuredContent as ErrorEnvelope;
+        const text = result.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
+        const hint = error.data?.recovery?.hint ?? '';
+
+        expect(http.calls).toHaveLength(0);
+        expect(result.isError).toBe(true);
+        expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+        expect(error.data?.reason).toBe('station_name_given');
+        expect(hint).toContain(`query: "${query}"`);
+        expect(hint).toContain('source: "coops"');
+        expect(hint).toContain('observed_currents: true');
+        expect(hint).toContain('PUG1701');
+        expect(hint).toContain('bin');
+        expect(hint).not.toContain('types: ["current"]');
+        expect(hint).not.toContain('types=["current"]');
+        expect(hint).not.toContain('prediction_class');
+        expect(hint).not.toContain('ACT4176');
+        expect(text).toContain(hint);
+        expect(text).toContain('(reason station_name_given');
+      } finally {
+        http.restore();
+      }
+    },
+  );
+
+  it('rejects punctuation-only "-_-" in observed mode without an empty query', async () => {
+    const http = installCoopsFake(
+      (endpoint, url) =>
+        new Response(`Unexpected CO-OPS ${endpoint} request: ${url}`, { status: 418 }),
+    );
+    try {
+      const result = await runToolContract(noaaMarineGetCurrents, {
+        station_id: '-_-',
+        begin_date: '2026-12-26',
+        end_date: '2026-12-26',
+        series: 'observed',
+      });
+      const { error } = result.structuredContent as ErrorEnvelope;
+      const hint = error.data?.recovery?.hint ?? '';
+
+      expect(http.calls).toHaveLength(0);
+      expect(error.data?.reason).toBe('station_name_given');
+      expect(hint).not.toContain('query: ""');
+      expect(hint).toContain('source: "coops"');
+      expect(hint).toContain('observed_currents: true');
+      expect(hint).not.toContain('types: ["current"]');
+      expect(hint).not.toContain('prediction_class');
+    } finally {
+      http.restore();
+    }
+  });
+
+  it('still sends a digit-bearing unknown ID to CO-OPS in observed mode and attaches observed station_not_found recovery', async () => {
+    const http = installCoopsFake((ep) => {
+      if (ep === 'catalog') return Response.json({ stations: [] });
+      return Response.json(
+        { error: { message: 'Wrong Station ID: Please submit a valid station ID' } },
+        { status: 400 },
+      );
+    });
+    try {
+      const result = await runToolContract(noaaMarineGetCurrents, {
+        station_id: 'XQZ1234',
+        begin_date: '2026-12-26',
+        end_date: '2026-12-26',
+        series: 'observed',
+      });
+      const { error } = result.structuredContent as ErrorEnvelope;
+      const hint = error.data?.recovery?.hint ?? '';
+
+      expect(callsTo(http, 'data')).toHaveLength(1);
+      expect(callsTo(http, 'data')[0]?.searchParams.get('station')).toBe('XQZ1234');
+      expect(error.data?.reason).toBe('station_not_found');
+      expect(hint).toContain('source="coops"');
+      expect(hint).toContain('observed_currents: true');
+      expect(hint).not.toContain('ACT4176');
     } finally {
       http.restore();
     }

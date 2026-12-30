@@ -1,0 +1,48 @@
+{
+  "count": 5,
+  "MetYearAnnualOutlook": [
+    {
+      "stnId": "9443090",
+      "stnName": "Neah Bay, WA",
+      "lat": "48.370724",
+      "lon": "-124.601585",
+      "metYear": 2019
+    },
+    {
+      "stnId": "9443090",
+      "stnName": "Neah Bay, WA",
+      "lat": "48.370724",
+      "lon": "-124.601585",
+      "metYear": 2020
+    },
+    {
+      "stnId": "9443090",
+      "stnName": "Neah Bay, WA",
+      "lat": "48.370724",
+      "lon": "-124.601585",
+      "metYear": 2021
+    },
+    {
+      "stnId": "9443090",
+      "stnName": "Neah Bay, WA",
+      "lat": "48.370724",
+      "lon": "-124.601585",
+      "metYear": 2025,
+      "highConf": 10,
+      "lowConf": 0,
+      "projectDate": "2025-06-24",
+      "projectMethod": "Linear with ENSO Sensitivity"
+    },
+    {
+      "stnId": "9443090",
+      "stnName": "Neah Bay, WA",
+      "lat": "48.370724",
+      "lon": "-124.601585",
+      "metYear": 2026,
+      "highConf": 18,
+      "lowConf": 7,
+      "projectDate": "2026-06-24",
+      "projectMethod": "Linear with ENSO Sensitivity"
+    }
+  ]
+}

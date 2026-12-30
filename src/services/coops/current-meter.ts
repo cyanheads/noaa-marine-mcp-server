@@ -30,6 +30,16 @@ export interface CurrentMeterBin {
   num: number;
 }
 
+/** One recorded deployment span from `deployments.deployments[]` (or top-level fallback). */
+export interface CurrentMeterDeployment {
+  /** True when the deployment has no retrieval date (`retrieved` was `""` or `null`). */
+  active: boolean;
+  /** Deployment start date (`YYYY-MM-DD`). */
+  deployedDate: string;
+  /** Deployment retrieval date (`YYYY-MM-DD`), or null when active or omitted/unparseable. */
+  retrievedDate: string | null;
+}
+
 /** Parsed per-station current-meter record from `mdapi/prod/webapi/stations/{id}.json?expand=deployments,bins`. */
 export interface CurrentMeterMetadata {
   /** Published bins in CO-OPS order. */
@@ -40,6 +50,12 @@ export interface CurrentMeterMetadata {
   deployedDate: string | null;
   /** True when the top-level deployment is still active (`retrieved` was blank `""` or `null`). */
   deploymentActive: boolean;
+  /**
+   * All parseable deployment spans from `deployments.deployments[]` sorted chronologically by
+   * `deployedDate`, falling back to a single entry from top-level `deployed`/`retrieved` when
+   * `deployments.deployments[]` carries no parseable entries.
+   */
+  deployments: readonly CurrentMeterDeployment[];
   /**
    * True when the station record includes current-meter `deployments` or `bins`.
    * False when the record parsed cleanly for the requested ID and carries neither
@@ -131,6 +147,30 @@ function parseDeploymentDate(value: string | null | undefined): string | null {
   return validateCoopsDateRange(datePart, datePart).ok ? datePart : null;
 }
 
+/** Parses a single `(deployed, retrieved)` pair into a validated deployment span, or null. */
+function parseDeploymentSpan(deployed: unknown, retrieved: unknown): CurrentMeterDeployment | null {
+  const deployedDate = parseDeploymentDate(typeof deployed === 'string' ? deployed : null);
+  if (deployedDate === null) return null;
+
+  let active = false;
+  let retrievedDate: string | null = null;
+  if (retrieved === null) {
+    active = true;
+  } else if (typeof retrieved === 'string') {
+    const trimmed = retrieved.trim();
+    if (trimmed === '') {
+      active = true;
+    } else {
+      const parsedRetrieved = parseDeploymentDate(trimmed);
+      if (parsedRetrieved !== null && parsedRetrieved >= deployedDate) {
+        retrievedDate = parsedRetrieved;
+      }
+    }
+  }
+
+  return { deployedDate, retrievedDate, active };
+}
+
 /**
  * Parses a raw `mdapi/prod/webapi/stations/{id}.json?expand=deployments,bins` JSON payload for
  * `requestedStationId`. Returns `null` when the payload is not valid JSON for that station ID.
@@ -153,18 +193,38 @@ export function parseCurrentMeterMetadata(
     station.bins != null && (!Array.isArray(station.bins.bins) || station.bins.bins.length > 0);
   const hasCurrentMeter = hasDeployments || hasBins;
 
-  const deployedDate = parseDeploymentDate(station.deployed);
-  let deploymentActive = false;
-  let retrievedDate: string | null = null;
-  if (deployedDate !== null) {
-    const trimmedRetrieved =
-      typeof station.retrieved === 'string' ? station.retrieved.trim() : undefined;
-    if (station.retrieved === null || trimmedRetrieved === '') {
-      deploymentActive = true;
-    } else if (trimmedRetrieved !== undefined) {
-      retrievedDate = parseDeploymentDate(trimmedRetrieved);
-    }
+  const topLevelSpan = parseDeploymentSpan(station.deployed, station.retrieved);
+  const deployedDate = topLevelSpan?.deployedDate ?? null;
+  const deploymentActive = topLevelSpan?.active ?? false;
+  const retrievedDate = topLevelSpan?.retrievedDate ?? null;
+
+  // Parse bounded/active deployments.deployments[] spans (never first_good_data/last_good_data,
+  // which can lag valid observations); fall back to the top-level span when the array yields no
+  // usable bounded/active entries.
+  const isUsableSpan = (span: CurrentMeterDeployment | null): span is CurrentMeterDeployment =>
+    span !== null && (span.active || span.retrievedDate !== null);
+
+  const parsedDeployments: CurrentMeterDeployment[] = [];
+  for (const rawEntry of station.deployments?.deployments ?? []) {
+    if (typeof rawEntry !== 'object' || rawEntry === null) continue;
+    const span = parseDeploymentSpan(
+      'deployed' in rawEntry ? rawEntry.deployed : undefined,
+      'retrieved' in rawEntry ? rawEntry.retrieved : undefined,
+    );
+    if (isUsableSpan(span)) parsedDeployments.push(span);
   }
+  parsedDeployments.sort((a, b) => {
+    const startCmp = a.deployedDate.localeCompare(b.deployedDate);
+    if (startCmp !== 0) return startCmp;
+    if (a.active !== b.active) return a.active ? 1 : -1;
+    return (a.retrievedDate ?? '').localeCompare(b.retrievedDate ?? '');
+  });
+  const deployments: CurrentMeterDeployment[] =
+    parsedDeployments.length > 0
+      ? parsedDeployments
+      : isUsableSpan(topLevelSpan)
+        ? [topLevelSpan]
+        : [];
 
   const bins: CurrentMeterBin[] = rawBins.map((entry) => ({
     num: entry.num,
@@ -178,6 +238,7 @@ export function parseCurrentMeterMetadata(
     binsUnits,
     deployedDate,
     deploymentActive,
+    deployments,
     hasCurrentMeter,
     id: station.id,
     name: cleanStationName(station.name) ?? null,
@@ -228,6 +289,108 @@ export function resolveCurrentMeterDepth(
 
   if (units === 'metric') return entry.depth;
   return Math.round((entry.depth / METERS_PER_FOOT) * 100) / 100;
+}
+
+type BoundedDeployment =
+  | { active: true; deployedDate: string }
+  | { active: false; deployedDate: string; retrievedDate: string };
+
+/**
+ * Builds a concrete `no_data` recovery hint naming a meter's recorded deployment period(s) from
+ * `metadata.deployments` (never `first_good_data`/`last_good_data`), distinguishing requested
+ * windows outside, overlapping, or falling in an inter-deployment gap. Returns `undefined` when
+ * metadata is absent or carries no deployment span with a known end or active status, letting the
+ * tool contract's generic recovery apply.
+ */
+export function observedNoDataRecovery(
+  stationId: string,
+  metadata: CurrentMeterMetadata | undefined,
+  beginDate: string,
+  endDate: string,
+): string | undefined {
+  if (!metadata) return undefined;
+  const spans: BoundedDeployment[] = [];
+  for (const span of metadata.deployments) {
+    if (span.active) {
+      spans.push({ active: true, deployedDate: span.deployedDate });
+    } else if (span.retrievedDate !== null) {
+      spans.push({
+        active: false,
+        deployedDate: span.deployedDate,
+        retrievedDate: span.retrievedDate,
+      });
+    }
+  }
+  const firstSpan = spans[0];
+  const lastSpan = spans.at(-1);
+  if (!firstSpan || !lastSpan) return undefined;
+
+  const beginIso = toIsoDate(beginDate);
+  const endIso = toIsoDate(endDate);
+  if (!beginIso || !endIso) return undefined;
+
+  const overlapsAny = spans.some(
+    (span) => endIso >= span.deployedDate && (span.active || beginIso <= span.retrievedDate),
+  );
+
+  if (spans.length === 1) {
+    if (!firstSpan.active) {
+      const spanText = `${firstSpan.deployedDate} through ${firstSpan.retrievedDate}`;
+      return overlapsAny
+        ? `Meter ${stationId} was deployed ${spanText}; the requested dates overlap that deployment, so the meter may have an outage or no data at that bin. Try other dates in ${spanText}, another bin, or series="predicted" for tidal-current predictions.`
+        : `Meter ${stationId} was deployed ${spanText}, outside the requested dates — retry with dates in ${spanText}, or use series="predicted" for tidal-current predictions.`;
+    }
+    return endIso < firstSpan.deployedDate
+      ? `Meter ${stationId} has been deployed since ${firstSpan.deployedDate}, after the requested dates — retry with dates on or after ${firstSpan.deployedDate}, or use series="predicted" for tidal-current predictions.`
+      : `Meter ${stationId} has been deployed since ${firstSpan.deployedDate}; the requested dates fall on or after its start, so the meter may have an outage or no data at that bin. Try another date range on or after ${firstSpan.deployedDate}, another bin, or series="predicted" for tidal-current predictions.`;
+  }
+
+  const earliestDeployed = firstSpan.deployedDate;
+  const latestActive = spans.findLast((span) => span.active);
+
+  let overallSpan: string;
+  let latestNote: string;
+  let recentSuggestion: string;
+  let beforeEarliestRetry: string;
+  let latestRetrieved: string | undefined;
+
+  if (latestActive) {
+    overallSpan = `${earliestDeployed} to present`;
+    const isLater = latestActive.deployedDate !== earliestDeployed;
+    latestNote = isLater ? ` (latest deployment since ${latestActive.deployedDate})` : '';
+    recentSuggestion = isLater ? ` (such as on or after ${latestActive.deployedDate})` : '';
+    beforeEarliestRetry = `on or after ${earliestDeployed}`;
+  } else {
+    let maxRetrieved = '';
+    for (const span of spans) {
+      if (!span.active && span.retrievedDate > maxRetrieved) {
+        maxRetrieved = span.retrievedDate;
+      }
+    }
+    latestRetrieved = maxRetrieved;
+    const latestSpanRetrieved = lastSpan.active ? maxRetrieved : lastSpan.retrievedDate;
+    const isLater = lastSpan.deployedDate !== earliestDeployed;
+    overallSpan = `${earliestDeployed} through ${latestRetrieved}`;
+    latestNote = isLater
+      ? ` (latest deployment ${lastSpan.deployedDate} through ${latestSpanRetrieved})`
+      : '';
+    recentSuggestion = isLater
+      ? ` (such as ${lastSpan.deployedDate} through ${latestSpanRetrieved})`
+      : '';
+    beforeEarliestRetry = `within ${overallSpan}`;
+  }
+
+  const lead = `Meter ${stationId} has recorded deployments spanning ${overallSpan}${latestNote}`;
+  if (endIso < earliestDeployed) {
+    return `${lead}, after the requested dates. Retry with dates ${beforeEarliestRetry}, or use series="predicted" for tidal-current predictions.`;
+  }
+  if (latestRetrieved !== undefined && beginIso > latestRetrieved) {
+    return `${lead}, before the requested dates. Retry with dates within ${overallSpan}, or use series="predicted" for tidal-current predictions.`;
+  }
+  if (!overlapsAny) {
+    return `${lead}; the requested dates fall in an inter-deployment gap with no recorded deployment. Try another date range within ${overallSpan}${recentSuggestion}, or use series="predicted" for tidal-current predictions.`;
+  }
+  return `${lead}; the requested dates overlap a recorded deployment, so the meter may have an outage or no data at that bin. Try another date range, another bin, or series="predicted" for tidal-current predictions.`;
 }
 
 /** Parses a strict finite numeric string (rejecting empty/whitespace strings). */

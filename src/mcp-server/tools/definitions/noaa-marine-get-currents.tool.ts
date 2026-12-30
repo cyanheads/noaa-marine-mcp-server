@@ -10,6 +10,8 @@ import { clampLimit, limitSchema, offsetSchema } from '@/mcp-server/tools/limit-
 import { stationNameGuard } from '@/mcp-server/tools/station-name-guard.js';
 import { getCoopsService, isCoopsBodyError } from '@/services/coops/coops-service.js';
 import {
+  type CurrentMeterMetadata,
+  observedNoDataRecovery,
   parseObservedCurrentRows,
   resolveCurrentMeterDepth,
 } from '@/services/coops/current-meter.js';
@@ -24,6 +26,14 @@ import type { CoopsCurrent6MinRow, CoopsCurrentRow } from '@/services/coops/type
 
 /** Flow sense of a predicted current, shared by the event and 6-minute surfaces. */
 type FlowSense = 'flood' | 'ebb' | 'slack';
+
+/** Runtime recovery hint for `station_not_found` in `series="predicted"` (kept unchanged). */
+const PREDICTED_STATION_NOT_FOUND_HINT =
+  'Use noaa_marine_find_stations with types=["current"] to obtain a valid current station ID like ACT4176.';
+
+/** Runtime recovery hint for `station_not_found` in `series="observed"`. */
+const OBSERVED_STATION_NOT_FOUND_HINT =
+  'Call noaa_marine_find_stations with source="coops" (omitting types so meter-only stations stay visible) and pick a station ID carrying observed_currents: true (e.g. cb0102, mi0101), or use a historical Survey station ID (e.g. PUG1701) with an explicit bin.';
 
 /**
  * The bin and depth CO-OPS stamped on the rows it answered with. Every row of one response
@@ -74,7 +84,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       .string()
       .regex(/^[A-Za-z0-9_-]{1,20}$/)
       .describe(
-        'CO-OPS current station ID (alphanumeric, e.g. "ACT4176" for predictions, "cb0102" or "PUG1701" for observed current meters). Obtain from noaa_marine_find_stations (types=["current"] for predictions, or rows with observed_currents=true for active meters).',
+        'CO-OPS current station ID (alphanumeric, e.g. "ACT4176" for predictions, "cb0102", "mi0101", or "PUG1701" for observed current meters). Obtain from noaa_marine_find_stations: pass types=["current"] for predictions, or source="coops" omitting types and pick a row with observed_currents: true for active meters (historical Survey meters such as PUG1701 also require an explicit bin).',
       ),
     begin_date: z
       .string()
@@ -126,7 +136,11 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
   inputAliases: { start_date: 'begin_date', startDate: 'begin_date' },
 
   output: z.object({
-    station_id: z.string().describe('Station ID echoed from the request — for chaining.'),
+    station_id: z
+      .string()
+      .describe(
+        'Station ID that was read, for chaining: the requested ID, spelled as the CO-OPS currents or current-predictions catalog spells it when the catalog lists it in another letter case.',
+      ),
     station_name: z.string().describe('Station name as returned by CO-OPS.'),
     units: z
       .string()
@@ -276,14 +290,14 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       code: JsonRpcErrorCode.InvalidParams,
       when: 'station_id contains no digit, so it is a place name rather than a CO-OPS station ID, every one of which contains a digit. Rejected before any CO-OPS request.',
       recovery:
-        'Resolve the place to a current station ID with noaa_marine_find_stations, query set to the name and types=["current"], or by latitude and longitude when no station carries the name, then call again with an ID whose bins[] report a harmonic prediction_class.',
+        'Resolve the place with noaa_marine_find_stations (by query or latitude and longitude). For series="predicted", pass types=["current"] and pick an ID whose bins[] report a harmonic prediction_class; for series="observed", pass source="coops" (omitting types) and pick a row with observed_currents: true (e.g. cb0102, mi0101), or use a historical Survey station ID (e.g. PUG1701) with an explicit bin.',
     },
     {
       reason: 'station_not_found',
       code: JsonRpcErrorCode.NotFound,
       when: 'CO-OPS rejected the station ID as unknown or invalid — current stations require alphanumeric IDs — or reported no current predictions for an ID the current-predictions catalog does not list.',
       recovery:
-        'Use noaa_marine_find_stations with types=["current"] to obtain a valid current station ID like ACT4176.',
+        'For series="predicted", use noaa_marine_find_stations with types=["current"] to obtain a valid current station ID like ACT4176. For series="observed", call noaa_marine_find_stations with source="coops" (omitting types) and pick a row carrying observed_currents: true (e.g. cb0102, mi0101), or use a historical Survey station ID (e.g. PUG1701) with an explicit bin.',
     },
     {
       reason: 'invalid_date_range',
@@ -332,7 +346,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       code: JsonRpcErrorCode.NotFound,
       when: 'Observed currents were requested for a known CO-OPS station confirmed not to have a current meter.',
       recovery:
-        'Use series="predicted" for tidal-current predictions, or search noaa_marine_find_stations for a station with observed_currents=true.',
+        'Use series="predicted" for tidal-current predictions, or call noaa_marine_find_stations with source="coops" (omitting types) for a station carrying observed_currents: true (e.g. cb0102, mi0101), or use a historical Survey station ID (e.g. PUG1701) with an explicit bin.',
     },
     {
       reason: 'no_data',
@@ -353,7 +367,10 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
   ],
 
   async handler(input, ctx) {
-    const placeName = stationNameGuard(input.station_id, 'current');
+    const placeName = stationNameGuard(
+      input.station_id,
+      input.series === 'observed' ? 'observed_current' : 'current',
+    );
     if (placeName) {
       throw ctx.fail('station_name_given', placeName.message, {
         recovery: { hint: placeName.hint },
@@ -379,19 +396,49 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
         );
       }
 
-      const [obsResult] = await Promise.allSettled([
-        svc.fetchObservedCurrents(
-          {
-            station: input.station_id,
-            begin_date: range.beginDate,
-            end_date: range.endDate,
-            time_zone: input.time_zone,
-            units: input.units,
-            ...(input.bin !== undefined ? { bin: input.bin } : {}),
-          },
-          ctx,
-        ),
-      ]);
+      // Reuse any warm in-memory catalog casing (0 upstream requests); on a cold wrong-case
+      // station rejection, resolve once from currents/currentpredictions and retry once.
+      let stationId = svc.cachedCanonicalCurrentId(input.station_id) ?? input.station_id;
+
+      const fetchObserved = (station: string) =>
+        Promise.allSettled([
+          svc.fetchObservedCurrents(
+            {
+              station,
+              begin_date: range.beginDate,
+              end_date: range.endDate,
+              time_zone: input.time_zone,
+              units: input.units,
+              ...(input.bin !== undefined ? { bin: input.bin } : {}),
+            },
+            ctx,
+          ),
+        ]);
+
+      let [obsResult] = await fetchObserved(stationId);
+
+      if (obsResult.status === 'rejected') {
+        const err = obsResult.reason;
+        const isCaseSensitiveStationReject =
+          (isCoopsBodyError(err) && err.coopsReason === 'station_error') ||
+          (!isCoopsBodyError(err) && err instanceof McpError && err.data?.status === 400);
+        if (isCaseSensitiveStationReject) {
+          const resolved = await svc.resolveCanonicalCurrentId(stationId, ctx);
+          if (resolved && resolved !== stationId) {
+            stationId = resolved;
+            [obsResult] = await fetchObserved(stationId);
+          }
+        }
+      }
+
+      const failObservedNoData = (meterMeta?: CurrentMeterMetadata): never => {
+        const hint = observedNoDataRecovery(stationId, meterMeta, range.beginDate, range.endDate);
+        throw ctx.fail(
+          'no_data',
+          `No observed current data for station ${stationId} in the requested date range.`,
+          hint ? { recovery: { hint } } : undefined,
+        );
+      };
 
       if (obsResult.status === 'rejected') {
         const err = obsResult.reason;
@@ -407,7 +454,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
             );
           }
           if (err.coopsReason === 'bin_unavailable') {
-            const meterRead = await svc.readCurrentMeterMetadata(input.station_id, ctx);
+            const meterRead = await svc.readCurrentMeterMetadata(stationId, ctx);
             const validBins =
               meterRead.kind === 'read' ? meterRead.data.bins.map((b) => b.num) : [];
             const defaultHint =
@@ -416,29 +463,29 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
                 : '';
             throw ctx.fail(
               'bin_unavailable',
-              `Station ${input.station_id} does not serve observed currents at bin ${input.bin}.`,
+              `Station ${stationId} does not serve observed currents at bin ${input.bin}.`,
               validBins.length > 0
                 ? {
                     available_bins: validBins,
                     recovery: {
-                      hint: `Station ${input.station_id} serves observed current bins ${validBins.join(', ')} — retry with one of those${defaultHint}.`,
+                      hint: `Station ${stationId} serves observed current bins ${validBins.join(', ')} — retry with one of those${defaultHint}.`,
                     },
                   }
                 : undefined,
             );
           }
           if (err.coopsReason === 'bin_required') {
-            const meterRead = await svc.readCurrentMeterMetadata(input.station_id, ctx);
+            const meterRead = await svc.readCurrentMeterMetadata(stationId, ctx);
             const validBins =
               meterRead.kind === 'read' ? meterRead.data.bins.map((b) => b.num) : [];
             throw ctx.fail(
               'bin_required',
-              `Station ${input.station_id} is a currents survey and requires an explicit bin number.`,
+              `Station ${stationId} is a currents survey and requires an explicit bin number.`,
               validBins.length > 0
                 ? {
                     available_bins: validBins,
                     recovery: {
-                      hint: `Pass an explicit bin for station ${input.station_id} (available meter bins: ${validBins.join(', ')}) and retry with series="observed".`,
+                      hint: `Pass an explicit bin for station ${stationId} (available meter bins: ${validBins.join(', ')}) and retry with series="observed".`,
                     },
                   }
                 : undefined,
@@ -446,49 +493,46 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
           }
           if (err.coopsReason === 'product_not_offered') {
             // Confirm non-meter strictly from mdapi (no deployments/bins) before reporting
-            // no_current_meter; otherwise treat as no_data for this date window.
-            const meterRead = await svc.readCurrentMeterMetadata(input.station_id, ctx);
+            // no_current_meter; otherwise reuse the same mdapi read for deployment-period recovery.
+            const meterRead = await svc.readCurrentMeterMetadata(stationId, ctx);
             if (meterRead.kind === 'read' && !meterRead.data.hasCurrentMeter) {
               throw ctx.fail(
                 'no_current_meter',
-                `Station ${input.station_id} does not have a CO-OPS current meter.`,
+                `Station ${stationId} does not have a CO-OPS current meter.`,
               );
             }
-            throw ctx.fail(
-              'no_data',
-              `No observed current data for station ${input.station_id} in the requested date range.`,
-            );
+            failObservedNoData(meterRead.kind === 'read' ? meterRead.data : undefined);
           }
           if (err.coopsReason === 'no_data' || err.coopsReason === 'no_predictions') {
-            throw ctx.fail(
-              'no_data',
-              `No observed current data for station ${input.station_id} in the requested date range.`,
-            );
+            const meterRead = await svc.readCurrentMeterMetadata(stationId, ctx);
+            failObservedNoData(meterRead.kind === 'read' ? meterRead.data : undefined);
           }
           // station_error (Wrong Station ID / invalid station): distinguish known non-meter stations.
-          const knownNonMeter = await svc.isKnownNonMeterStation(input.station_id, ctx);
+          const knownNonMeter = await svc.isKnownNonMeterStation(stationId, ctx);
           if (knownNonMeter) {
             throw ctx.fail(
               'no_current_meter',
-              `Station ${input.station_id} is a CO-OPS station without a current meter.`,
+              `Station ${stationId} is a CO-OPS station without a current meter.`,
             );
           }
           throw ctx.fail(
             'station_not_found',
-            `CO-OPS does not have current data for station ${input.station_id} — use noaa_marine_find_stations to find a valid station.`,
+            `CO-OPS does not have current data for station ${stationId} — use noaa_marine_find_stations to find a valid station.`,
+            { recovery: { hint: OBSERVED_STATION_NOT_FOUND_HINT } },
           );
         }
         if (err instanceof McpError && err.data?.status === 400) {
-          const knownNonMeter = await svc.isKnownNonMeterStation(input.station_id, ctx);
+          const knownNonMeter = await svc.isKnownNonMeterStation(stationId, ctx);
           if (knownNonMeter) {
             throw ctx.fail(
               'no_current_meter',
-              `Station ${input.station_id} is a CO-OPS station without a current meter.`,
+              `Station ${stationId} is a CO-OPS station without a current meter.`,
             );
           }
           throw ctx.fail(
             'station_not_found',
-            `CO-OPS rejected station ${input.station_id} — use noaa_marine_find_stations to find a valid station.`,
+            `CO-OPS rejected station ${stationId} — use noaa_marine_find_stations to find a valid station.`,
+            { recovery: { hint: OBSERVED_STATION_NOT_FOUND_HINT } },
           );
         }
         throw err;
@@ -496,22 +540,20 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
 
       const parsed = parseObservedCurrentRows(obsResult.value.data);
       if (parsed.observations.length === 0) {
-        throw ctx.fail(
-          'no_data',
-          `No observed current data for station ${input.station_id} in the requested date range.`,
-        );
+        const meterRead = await svc.readCurrentMeterMetadata(stationId, ctx);
+        failObservedNoData(meterRead.kind === 'read' ? meterRead.data : undefined);
       }
 
       // Best-effort current-meter metadata (cached 6 h, 5 s budget, no retry) supplies
       // deployment-window depth, observedst, and fallback station name (when datagetter returns "null").
-      const meterRead = await svc.readCurrentMeterMetadata(input.station_id, ctx);
+      const meterRead = await svc.readCurrentMeterMetadata(stationId, ctx);
       const meterMeta = meterRead.kind === 'read' ? meterRead.data : undefined;
 
       const stationName =
         obsResult.value.stationName ??
         meterMeta?.name ??
-        (await svc.findCurrentStationName(input.station_id, ctx)) ??
-        input.station_id;
+        (await svc.findCurrentStationName(stationId, ctx)) ??
+        stationId;
 
       const depth = meterMeta
         ? resolveCurrentMeterDepth(
@@ -529,7 +571,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
           : undefined;
       let dstNotice: string | undefined;
       if (dstDates && dstDates.autumn.length > 0) {
-        const observedst = meterMeta?.observedst ?? svc.cachedStationObservedDst(input.station_id);
+        const observedst = meterMeta?.observedst ?? svc.cachedStationObservedDst(stationId);
         if (observedst !== false) dstNotice = autumnDstNotice(dstDates.autumn, observedst);
       }
 
@@ -546,14 +588,14 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       if (notice) ctx.enrich.notice(notice);
 
       ctx.log.info('Observed currents fetched', {
-        station_id: input.station_id,
+        station_id: stationId,
         bin: parsed.bin,
         count: page.rows.length,
         matched: page.matched,
       });
 
       return {
-        station_id: input.station_id,
+        station_id: stationId,
         station_name: stationName,
         units: input.units,
         bin: parsed.bin,
@@ -571,13 +613,17 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       );
     }
 
-    // Fetch station list (for name resolution) and predictions in parallel.
-    // CO-OPS currents_predictions API does not return station metadata — station list is best-effort.
-    const [currentStations, predResult] = await Promise.allSettled([
-      svc.getStations('currentpredictions', ctx),
+    // Read the current-predictions catalog first (best-effort, bounded by the lookup deadline) so
+    // cataloged IDs sent in another letter case (e.g. `CB0102` → `cb0102`, `act4176` → `ACT4176`)
+    // use the catalog spelling CO-OPS requires; fall back to the caller's spelling when the
+    // catalog cannot be read.
+    const stationMeta = await svc.findStation('currentpredictions', input.station_id, ctx);
+    const stationId = stationMeta?.id ?? input.station_id;
+
+    const [predResult] = await Promise.allSettled([
       svc.fetchCurrentPredictions(
         {
-          station: input.station_id,
+          station: stationId,
           begin_date: range.beginDate,
           end_date: range.endDate,
           time_zone: input.time_zone,
@@ -588,14 +634,6 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
         ctx,
       ),
     ]);
-
-    // Matched in any letter case, as CO-OPS reads a current ID (`act4176` answers as ACT4176), so
-    // a cataloged station sent in another case is never reported unknown below.
-    const requestedId = input.station_id.toUpperCase();
-    const stationMeta =
-      currentStations.status === 'fulfilled'
-        ? currentStations.value.find((s) => s.id.toUpperCase() === requestedId)
-        : undefined;
 
     if (predResult.status === 'rejected') {
       const err = predResult.reason;
@@ -615,12 +653,12 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
           const bins = err.availableBins;
           throw ctx.fail(
             'bin_unavailable',
-            `Station ${input.station_id} publishes no current predictions at bin ${input.bin}.`,
+            `Station ${stationId} publishes no current predictions at bin ${input.bin}.`,
             bins && bins.length > 0
               ? {
                   available_bins: bins,
                   recovery: {
-                    hint: `Station ${input.station_id} publishes bins ${bins.join(', ')} — retry with one of those, or omit bin to let CO-OPS choose its default.`,
+                    hint: `Station ${stationId} publishes bins ${bins.join(', ')} — retry with one of those, or omit bin to let CO-OPS choose its default.`,
                   },
                 }
               : undefined,
@@ -634,29 +672,31 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
            * discovery tool, so its recovery must not send the caller back to re-check it, and an
            * unread catalog cannot rule the ID out, so it keeps the coverage answer too.
            */
-          if (currentStations.status === 'fulfilled' && !stationMeta) {
+          if (stationMeta === null) {
             throw ctx.fail(
               'station_not_found',
               `CO-OPS publishes no current predictions for station ${input.station_id}, which is not in its current-predictions catalog.`,
+              { recovery: { hint: PREDICTED_STATION_NOT_FOUND_HINT } },
             );
           }
           throw ctx.fail(
             'predictions_unavailable',
             stationMeta
-              ? `CO-OPS publishes no current predictions for station ${input.station_id}, though it is in the current-predictions catalog.`
-              : `CO-OPS publishes no current predictions for station ${input.station_id}.`,
+              ? `CO-OPS publishes no current predictions for station ${stationId}, though it is in the current-predictions catalog.`
+              : `CO-OPS publishes no current predictions for station ${stationId}.`,
           );
         }
         if (err.coopsReason === 'no_predictions') {
           throw ctx.fail(
             'no_predictions',
-            `No current prediction data for station ${input.station_id} in the requested date range.`,
+            `No current prediction data for station ${stationId} in the requested date range.`,
           );
         }
         // station_error or no_data → station_not_found
         throw ctx.fail(
           'station_not_found',
           `CO-OPS does not have current data for station ${input.station_id} — use noaa_marine_find_stations with types=["current"] to find a valid station.`,
+          { recovery: { hint: PREDICTED_STATION_NOT_FOUND_HINT } },
         );
       }
       // CO-OPS HTTP 400 whose body named no condition this server reads — treat the station
@@ -667,6 +707,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
           throw ctx.fail(
             'station_not_found',
             `CO-OPS rejected station ${input.station_id} — current stations need alphanumeric IDs. Use noaa_marine_find_stations with types=["current"].`,
+            { recovery: { hint: PREDICTED_STATION_NOT_FOUND_HINT } },
           );
         }
       }
@@ -675,7 +716,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
 
     const result = predResult.value;
     const identity = {
-      station_id: input.station_id,
+      station_id: stationId,
       station_name: stationMeta?.name ?? result.stationName,
       units: input.units,
     };
@@ -693,10 +734,10 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
     // rather than discarding it as an empty result.
     if (result.statement) {
       notify(
-        `CO-OPS returned a statement instead of current predictions for station ${input.station_id}: "${result.statement}".`,
+        `CO-OPS returned a statement instead of current predictions for station ${stationId}: "${result.statement}".`,
       );
       ctx.log.info('Current predictions returned a CO-OPS statement', {
-        station_id: input.station_id,
+        station_id: stationId,
         interval: input.interval,
       });
       const empty = { ...identity, bin: null, depth: null };
@@ -710,7 +751,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       if (raw.length === 0) {
         throw ctx.fail(
           'no_predictions',
-          `No current predictions for station ${input.station_id} in the date range.`,
+          `No current predictions for station ${stationId} in the date range.`,
         );
       }
 
@@ -752,7 +793,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
       notify(fallbackNotice, page.whole ? undefined : pageNotice(page, 'events'));
 
       ctx.log.info('Current predictions (MAX_SLACK) fetched', {
-        station_id: input.station_id,
+        station_id: stationId,
         event_count: page.rows.length,
         matched: page.matched,
       });
@@ -765,7 +806,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
     if (raw6.length === 0) {
       throw ctx.fail(
         'no_predictions',
-        `No 6-min current predictions for station ${input.station_id} in the date range.`,
+        `No 6-min current predictions for station ${stationId} in the date range.`,
       );
     }
 
@@ -786,7 +827,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
         : undefined;
     let dstNotice: string | undefined;
     if (dstDates && dstDates.autumn.length > 0) {
-      const observedst = await svc.readStationObservedDst(stationMeta?.id ?? input.station_id, ctx);
+      const observedst = await svc.readStationObservedDst(stationId, ctx);
       if (observedst !== false) dstNotice = autumnDstNotice(dstDates.autumn, observedst);
     }
 
@@ -795,7 +836,7 @@ export const noaaMarineGetCurrents = tool('noaa_marine_get_currents', {
     notify(dstNotice, page.whole ? undefined : pageNotice(page, 'predictions'));
 
     ctx.log.info('Current predictions (6min) fetched', {
-      station_id: input.station_id,
+      station_id: stationId,
       count: page.rows.length,
       matched: page.matched,
     });

@@ -24,10 +24,13 @@ import {
 import { validateCoopsDateRange } from './date-range.js';
 import {
   HTF_ANNUAL_URL,
+  HTF_MONTHLY_URL,
   HTF_OPTIONAL_BUDGET_MS,
   HTF_OUTLOOK_URL,
   HTF_PRIMARY_TIMEOUT_MS,
   HTF_PROJECTION_DECADAL_URL,
+  type HtfMonthlyCachedOutcome,
+  type HtfMonthlyCoverageRead,
   type HtfOutlookCachedOutcome,
   type HtfOutlookRead,
   type HtfProjectionsCachedOutcome,
@@ -36,6 +39,7 @@ import {
   parseAnnualFloodCounts,
   parseHtfAnnualOutlook,
   parseHtfDecadalProjections,
+  parseHtfMonthlyCoverage,
 } from './flood-days.js';
 import {
   readSeaLevelTrends,
@@ -685,6 +689,39 @@ export class CoopsService {
   }
 
   /**
+   * Returns the catalog-cased ID for a CO-OPS current station from already-cached `currents` or
+   * `currentpredictions` catalogs with zero upstream requests, or `undefined` when neither
+   * non-expired cache lists `stationId`.
+   */
+  cachedCanonicalCurrentId(stationId: string): string | undefined {
+    const now = Date.now();
+    const target = stationId.toUpperCase();
+    for (const type of ['currents', 'currentpredictions'] as const) {
+      const entry = this.stationCache.get(type);
+      if (!entry || now - entry.fetchedAt >= CACHE_TTL_MS) continue;
+      const match = entry.stations.find((s) => s.id.toUpperCase() === target);
+      if (match) return match.id;
+    }
+    return undefined;
+  }
+
+  /**
+   * Best-effort lookup of a CO-OPS current station's canonical catalog ID across `currents` then
+   * `currentpredictions` under one shared deadline (reusing warm caches when populated). Returns
+   * `undefined` when neither catalog lists the station or catalogs cannot be read; caller
+   * cancellation propagates.
+   */
+  async resolveCanonicalCurrentId(stationId: string, ctx: Context): Promise<string | undefined> {
+    ctx.signal.throwIfAborted();
+    const deadline = lookupDeadline(ctx);
+    for (const type of ['currents', 'currentpredictions'] as const) {
+      const row = await this.findStation(type, stationId, ctx, deadline);
+      if (row) return row.id;
+    }
+    return undefined;
+  }
+
+  /**
    * Best-effort lookup of a station name from `currentpredictions` then `currents`, used when
    * `product=currents` returns `"null"` or blank `metadata.name` and mdapi metadata could not
    * supply a name. Caller cancellation propagates.
@@ -936,6 +973,17 @@ export class CoopsService {
   });
 
   /**
+   * Station ID (uppercased) + calendar year (`${stationId}:${year}`) → parsed `htf_monthly.json`
+   * coverage outcome (`ok` with `maxMonth`, or `empty`), cached for 6 hours. Operational failures
+   * throw inside `getOrLoad` and stay uncached.
+   */
+  private readonly htfMonthlyCache = new BoundedCache<HtfMonthlyCachedOutcome>({
+    name: 'coops-htf-monthly',
+    maxBytes: 2 * 1024 * 1024,
+    ttlMs: CACHE_TTL_MS,
+  });
+
+  /**
    * Station ID (uppercased) → parsed `htf_met_year_annual_outlook.json` outcome (`ok` or `empty`),
    * cached for 6 hours. Operational failures throw inside `getOrLoad` and stay uncached.
    */
@@ -997,29 +1045,41 @@ export class CoopsService {
   }
 
   /**
-   * Best-effort read of the latest meteorological-year (May–April) HTF annual outlook
-   * (`htf_met_year_annual_outlook.json`). Single 5-second request, never retried, cached 6 hours
-   * on valid `ok` / `empty` responses; operational failures are uncached and returned as `failed`.
-   * Caller cancellation propagates untouched.
+   * Shared best-effort cached loader for optional HTF side reads (`monthly`, `outlook`, and
+   * `projections`): single 5-second request, never retried, cached 6 hours on valid parsed
+   * outcomes, operational failures uncached and returned as `failed`; caller cancellation
+   * propagates untouched.
    */
-  async readHtfAnnualOutlook(stationId: string, ctx: Context): Promise<HtfOutlookRead> {
+  private async readOptionalHtf<T extends object>(
+    opts: {
+      cache: BoundedCache<T>;
+      endpoint: string;
+      key: string;
+      parse: (text: string) => T;
+      query: Record<string, string>;
+    },
+    ctx: Context,
+  ): Promise<T | { kind: 'failed'; throttled: boolean }> {
     ctx.signal.throwIfAborted();
-    const key = stationId.trim().toUpperCase();
     try {
-      return await this.htfOutlookCache.getOrLoad(
-        key,
+      return await opts.cache.getOrLoad(
+        opts.key,
         async (signal) => {
           await Promise.resolve();
           signal.throwIfAborted();
           const params = new URLSearchParams({
-            station: stationId,
+            ...opts.query,
             application: this.applicationId,
           });
-          const url = `${HTF_OUTLOOK_URL}?${params}`;
-          const response = await fetchWithTimeout(url, HTF_OPTIONAL_BUDGET_MS, ctx, { signal });
+          const response = await fetchWithTimeout(
+            `${opts.endpoint}?${params}`,
+            HTF_OPTIONAL_BUDGET_MS,
+            ctx,
+            { signal },
+          );
           const text = await response.text();
           this.detectHtmlError(text);
-          return parseHtfAnnualOutlook(text, stationId);
+          return opts.parse(text);
         },
         { signal: ctx.signal },
       );
@@ -1029,35 +1089,65 @@ export class CoopsService {
   }
 
   /**
+   * Best-effort read of monthly HTF coverage for one calendar year
+   * (`htf_monthly.json?station={id}&year={year}`). Always passes `year` so payloads stay ~3 KB
+   * instead of multi-decade history (~366 KB). Single 5-second request, never retried, cached
+   * 6 hours per `(station, year)` on valid `ok` / `empty` responses; operational failures are
+   * uncached and returned as `failed`. Caller cancellation propagates untouched.
+   */
+  readHtfMonthlyCoverage(
+    stationId: string,
+    year: number,
+    ctx: Context,
+  ): Promise<HtfMonthlyCoverageRead> {
+    return this.readOptionalHtf(
+      {
+        cache: this.htfMonthlyCache,
+        endpoint: HTF_MONTHLY_URL,
+        key: `${stationId.trim().toUpperCase()}:${year}`,
+        query: { station: stationId, year: String(year) },
+        parse: (text) => parseHtfMonthlyCoverage(text, stationId, year),
+      },
+      ctx,
+    );
+  }
+
+  /**
+   * Best-effort read of the latest meteorological-year (May–April) HTF annual outlook
+   * (`htf_met_year_annual_outlook.json`). Single 5-second request, never retried, cached 6 hours
+   * on valid `ok` / `empty` responses; operational failures are uncached and returned as `failed`.
+   * Caller cancellation propagates untouched.
+   */
+  readHtfAnnualOutlook(stationId: string, ctx: Context): Promise<HtfOutlookRead> {
+    return this.readOptionalHtf(
+      {
+        cache: this.htfOutlookCache,
+        endpoint: HTF_OUTLOOK_URL,
+        key: stationId.trim().toUpperCase(),
+        query: { station: stationId },
+        parse: (text) => parseHtfAnnualOutlook(text, stationId),
+      },
+      ctx,
+    );
+  }
+
+  /**
    * Best-effort read of decadal HTF projections (`htf_projection_decadal.json`, 2020–2100 across
    * five SLR scenarios). Single 5-second request, never retried, cached 6 hours on valid `ok` /
    * `empty` responses; operational failures (including HTTP 500 HTML) are uncached and returned as
    * `failed`. Caller cancellation propagates untouched.
    */
-  async readHtfDecadalProjections(stationId: string, ctx: Context): Promise<HtfProjectionsRead> {
-    ctx.signal.throwIfAborted();
-    const key = stationId.trim().toUpperCase();
-    try {
-      return await this.htfProjectionsCache.getOrLoad(
-        key,
-        async (signal) => {
-          await Promise.resolve();
-          signal.throwIfAborted();
-          const params = new URLSearchParams({
-            station: stationId,
-            application: this.applicationId,
-          });
-          const url = `${HTF_PROJECTION_DECADAL_URL}?${params}`;
-          const response = await fetchWithTimeout(url, HTF_OPTIONAL_BUDGET_MS, ctx, { signal });
-          const text = await response.text();
-          this.detectHtmlError(text);
-          return parseHtfDecadalProjections(text, stationId);
-        },
-        { signal: ctx.signal },
-      );
-    } catch (err) {
-      return failedRead(err, ctx, err instanceof McpError || err instanceof SyntaxError);
-    }
+  readHtfDecadalProjections(stationId: string, ctx: Context): Promise<HtfProjectionsRead> {
+    return this.readOptionalHtf(
+      {
+        cache: this.htfProjectionsCache,
+        endpoint: HTF_PROJECTION_DECADAL_URL,
+        key: stationId.trim().toUpperCase(),
+        query: { station: stationId },
+        parse: (text) => parseHtfDecadalProjections(text, stationId),
+      },
+      ctx,
+    );
   }
 
   /**

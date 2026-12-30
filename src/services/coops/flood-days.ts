@@ -1,7 +1,7 @@
 /**
  * @fileoverview CO-OPS Data Products API High Tide Flooding (HTF) endpoints, Zod schemas,
- * year-range resolution, annual filtering, meteorological-year outlook selection, and decadal
- * projection flattening.
+ * year-range resolution, annual filtering, partial-year monthly coverage parsing,
+ * meteorological-year outlook selection, and decadal projection flattening.
  * @module services/coops/flood-days
  */
 
@@ -13,6 +13,9 @@ const HTF_BASE_URL = 'https://api.tidesandcurrents.noaa.gov/dpapi/prod/webapi/ht
 /** Annual high-tide flooding counts per station (`?station={id}&application=...`). */
 export const HTF_ANNUAL_URL = `${HTF_BASE_URL}/htf_annual.json`;
 
+/** Monthly high-tide flooding counts per station and year (`?station={id}&year={year}&application=...`). */
+export const HTF_MONTHLY_URL = `${HTF_BASE_URL}/htf_monthly.json`;
+
 /** Meteorological-year (May–April) annual high-tide flooding outlook per station. */
 export const HTF_OUTLOOK_URL = `${HTF_BASE_URL}/htf_met_year_annual_outlook.json`;
 
@@ -23,8 +26,9 @@ export const HTF_PROJECTION_DECADAL_URL = `${HTF_BASE_URL}/htf_projection_decada
 export const HTF_PRIMARY_TIMEOUT_MS = 20_000;
 
 /**
- * Single-request deadline for optional HTF side reads (`outlook` and `projections`), headers and
- * body together, with no retry. Runs only after `htf_annual.json` confirms non-empty coverage.
+ * Single-request deadline for optional HTF side reads (`monthly`, `outlook`, and `projections`),
+ * headers and body together, with no retry. Runs only after `htf_annual.json` confirms non-empty
+ * coverage.
  */
 export const HTF_OPTIONAL_BUDGET_MS = 5_000;
 
@@ -46,8 +50,16 @@ export interface AnnualFloodRow {
 
 /** One annual high-tide flooding row returned by `noaa_marine_get_flood_days`. */
 export interface AnnualFloodYearEntry extends AnnualFloodRow {
+  through_month?: number;
   year_to_date?: true;
 }
+
+/** Outcome of reading a station's monthly HTF coverage for one calendar year from CO-OPS DPAPI. */
+export type HtfMonthlyCoverageRead =
+  { kind: 'ok'; maxMonth: number } | { kind: 'empty' } | { kind: 'failed'; throttled: boolean };
+
+/** Deterministic HTTP 200 monthly coverage outcomes cached per `(station, year)` for 6 hours. */
+export type HtfMonthlyCachedOutcome = Exclude<HtfMonthlyCoverageRead, { kind: 'failed' }>;
 
 /** Validated and ascending-sorted annual HTF payload cached per station. */
 export interface ParsedAnnualFloodData {
@@ -239,32 +251,140 @@ export function parseAnnualFloodCounts(
 }
 
 /**
- * Filters parsed annual rows to `[beginYear, endYear]` ascending and attaches `year_to_date: true`
- * only when `row.year === currentUtcYear`.
+ * Identifies calendar years in `rows` that may still be partial in CO-OPS's monthly HTF pipeline
+ * and warrant an `htf_monthly.json?year={year}` coverage check:
+ * - `currentUtcYear` (always checked when present), and
+ * - `currentUtcYear - 1` when `currentUtcMonth <= 4` (early-year lag before Nov–Dec are processed)
+ *   or when it is still the station's latest published year (`year === publishedEndYear`).
+ *
+ * Historical-only windows return an empty array (zero monthly requests).
+ */
+export function selectPartialCoverageCandidateYears(
+  rows: readonly AnnualFloodRow[],
+  publishedEndYear: number | null,
+  currentUtcYear: number,
+  currentUtcMonth: number,
+): number[] {
+  const candidates: number[] = [];
+  for (const row of rows) {
+    if (
+      (row.year === currentUtcYear ||
+        (row.year === currentUtcYear - 1 &&
+          (currentUtcMonth <= 4 || row.year === publishedEndYear))) &&
+      !candidates.includes(row.year)
+    ) {
+      candidates.push(row.year);
+    }
+  }
+  return candidates;
+}
+
+/**
+ * Filters parsed annual rows to `[beginYear, endYear]` ascending and attaches partial-year
+ * markers (`year_to_date` and `through_month`):
+ * - Verified monthly coverage (`{ kind: 'ok', maxMonth }`): sets `year_to_date: true` and
+ *   `through_month: maxMonth` when `maxMonth < 12`, and omits both when `maxMonth === 12`.
+ * - Unverified/omitted monthly coverage: sets `year_to_date: true` (without `through_month`) only
+ *   on `currentUtcYear`, omitting both on all other years.
  */
 export function selectAnnualFloodYears(
   data: ParsedAnnualFloodData,
   beginYear: number,
   endYear: number,
   currentUtcYear: number,
+  monthlyCoverage?: ReadonlyMap<number, HtfMonthlyCoverageRead>,
 ): AnnualFloodYearEntry[] {
   const selected: AnnualFloodYearEntry[] = [];
   for (const row of data.rows) {
     if (row.year < beginYear || row.year > endYear) continue;
-    selected.push({
-      ...row,
-      ...(row.year === currentUtcYear ? { year_to_date: true as const } : {}),
-    });
+    const coverage = monthlyCoverage?.get(row.year);
+    if (coverage?.kind === 'ok') {
+      selected.push(
+        coverage.maxMonth < 12
+          ? { ...row, year_to_date: true as const, through_month: coverage.maxMonth }
+          : { ...row },
+      );
+    } else {
+      selected.push({
+        ...row,
+        ...(row.year === currentUtcYear ? { year_to_date: true as const } : {}),
+      });
+    }
   }
   return selected;
+}
+
+const monthlyRowSchema = z.object({
+  stnId: z.string(),
+  year: z.number().int(),
+  month: z.number().int().min(1).max(12),
+});
+
+const monthlyEnvelopeSchema = z.object({
+  count: z.number().optional(),
+  MonthlyFloodCount: z.array(z.unknown()),
+});
+
+/**
+ * Parses and validates an `htf_monthly.json?station={id}&year={year}` HTTP 200 body and returns
+ * the maximum calendar month (`1..12`) present across rows.
+ *
+ * Returns `{ kind: 'empty' }` when `MonthlyFloodCount` is empty; throws `ServiceUnavailable` on
+ * malformed JSON/envelope/rows or station/year mismatch so operational failures remain uncached.
+ */
+export function parseHtfMonthlyCoverage(
+  text: string,
+  expectedStationId: string,
+  expectedYear: number,
+): HtfMonthlyCachedOutcome {
+  const body = parseJsonBody(text, 'HTF monthly coverage');
+
+  const envelope = monthlyEnvelopeSchema.safeParse(body);
+  if (!envelope.success) {
+    throw serviceUnavailable(
+      'The CO-OPS HTF monthly coverage response did not have the expected shape.',
+    );
+  }
+
+  const rawRows = envelope.data.MonthlyFloodCount;
+  if (rawRows.length === 0) {
+    return { kind: 'empty' };
+  }
+
+  const expectedUpper = expectedStationId.trim().toUpperCase();
+  let maxMonth = 0;
+
+  for (const raw of rawRows) {
+    const parsed = monthlyRowSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw serviceUnavailable(
+        'A row in the CO-OPS HTF monthly coverage response could not be parsed.',
+      );
+    }
+    if (parsed.data.stnId.trim().toUpperCase() !== expectedUpper) {
+      throw serviceUnavailable(
+        `CO-OPS HTF monthly coverage response returned station ${parsed.data.stnId.trim()} instead of requested ${expectedStationId}.`,
+      );
+    }
+    if (parsed.data.year !== expectedYear) {
+      throw serviceUnavailable(
+        `CO-OPS HTF monthly coverage response returned year ${parsed.data.year} instead of requested ${expectedYear}.`,
+      );
+    }
+    if (parsed.data.month > maxMonth) {
+      maxMonth = parsed.data.month;
+    }
+  }
+
+  return { kind: 'ok', maxMonth };
 }
 
 const outlookRowSchema = z.object({
   stnId: z.string(),
   metYear: z.number().int(),
-  lowConf: z.number().finite(),
-  highConf: z.number().finite(),
-  projectDate: z.string(),
+  lowConf: z.number().finite().nullish(),
+  highConf: z.number().finite().nullish(),
+  projectDate: z.string().nullish(),
   projectMethod: z.string().nullish(),
 });
 
@@ -277,8 +397,11 @@ const outlookEnvelopeSchema = z.object({
  * Parses and validates an `htf_met_year_annual_outlook.json` HTTP 200 body and selects the
  * latest outlook by maximum `metYear` (tie-breaking on later `projectDate`).
  *
- * Returns `{ kind: 'empty' }` when `MetYearAnnualOutlook` is empty; throws `ServiceUnavailable`
- * on malformed JSON/rows or station ID mismatch so operational failures remain uncached.
+ * Skips blank placeholder rows where `lowConf`, `highConf`, and trimmed `projectDate` are all
+ * absent/null/blank after validating `stnId` and `metYear`. Returns `{ kind: 'empty' }` when
+ * `MetYearAnnualOutlook` is empty or contains only blank placeholder rows; throws
+ * `ServiceUnavailable` on malformed JSON, partially populated/type-invalid rows, or station ID
+ * mismatch so operational failures remain uncached.
  */
 export function parseHtfAnnualOutlook(
   text: string,
@@ -303,8 +426,7 @@ export function parseHtfAnnualOutlook(
 
   for (const raw of rawRows) {
     const parsed = outlookRowSchema.safeParse(raw);
-    const issuedDate = parsed.success ? nonBlank(parsed.data.projectDate) : undefined;
-    if (!parsed.success || issuedDate === undefined) {
+    if (!parsed.success) {
       throw serviceUnavailable(
         'A row in the CO-OPS HTF annual outlook response could not be parsed.',
       );
@@ -315,11 +437,23 @@ export function parseHtfAnnualOutlook(
       );
     }
 
+    const issuedDate = nonBlank(parsed.data.projectDate);
+    const lowConf = parsed.data.lowConf ?? undefined;
+    const highConf = parsed.data.highConf ?? undefined;
+    if (lowConf === undefined && highConf === undefined && issuedDate === undefined) {
+      continue;
+    }
+    if (lowConf === undefined || highConf === undefined || issuedDate === undefined) {
+      throw serviceUnavailable(
+        'A row in the CO-OPS HTF annual outlook response could not be parsed.',
+      );
+    }
+
     const method = nonBlank(parsed.data.projectMethod);
     const candidate: HtfAnnualOutlook = {
       met_year: parsed.data.metYear,
-      low_days: parsed.data.lowConf,
-      high_days: parsed.data.highConf,
+      low_days: lowConf,
+      high_days: highConf,
       issued_date: issuedDate,
       ...(method !== undefined ? { method } : {}),
     };

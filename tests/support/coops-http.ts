@@ -14,13 +14,15 @@ const COOPS_ORIGIN = 'https://api.tidesandcurrents.noaa.gov';
 /**
  * Which CO-OPS endpoint a request reached. `station` is one station's mdapi record; `trends` is
  * the dpapi sea-level trend list; `topten` is the dpapi `toptenwaterlevels` product endpoint;
- * `htf_annual`, `htf_outlook`, and `htf_projections` are the dpapi High Tide Flooding endpoints.
+ * `htf_annual`, `htf_monthly`, `htf_outlook`, and `htf_projections` are the dpapi High Tide
+ * Flooding endpoints.
  */
 export type CoopsEndpoint =
   | 'catalog'
   | 'data'
   | 'details'
   | 'htf_annual'
+  | 'htf_monthly'
   | 'htf_outlook'
   | 'htf_projections'
   | 'station'
@@ -39,6 +41,7 @@ export function coopsEndpoint(url: string): CoopsEndpoint | undefined {
   if (parsed.pathname === '/dpapi/prod/webapi/product/sealvltrends.json') return 'trends';
   if (parsed.pathname === '/dpapi/prod/webapi/product.json') return 'topten';
   if (parsed.pathname === '/dpapi/prod/webapi/htf/htf_annual.json') return 'htf_annual';
+  if (parsed.pathname === '/dpapi/prod/webapi/htf/htf_monthly.json') return 'htf_monthly';
   if (parsed.pathname === '/dpapi/prod/webapi/htf/htf_met_year_annual_outlook.json')
     return 'htf_outlook';
   if (parsed.pathname === '/dpapi/prod/webapi/htf/htf_projection_decadal.json')
@@ -231,6 +234,26 @@ export function healthyCoops(endpoint: CoopsEndpoint, url: URL): Response {
           percent_completeness: 100.0,
         },
       ],
+    });
+  }
+  if (endpoint === 'htf_monthly') {
+    const station = url.searchParams.get('station') ?? '9447130';
+    const year = Number(url.searchParams.get('year') ?? '2026');
+    return Response.json({
+      count: 10,
+      MonthlyFloodCount: Array.from({ length: 10 }, (_, idx) => ({
+        stnId: station,
+        stnName: 'Seattle, WA',
+        lat: '47.60264',
+        lon: '-122.3393',
+        year,
+        month: idx + 1,
+        majCount: 0,
+        modCount: 0,
+        minCount: idx === 0 ? 2 : 0,
+        nanCount: 0,
+        percent_completeness: 100.0,
+      })),
     });
   }
   if (endpoint === 'htf_outlook') {

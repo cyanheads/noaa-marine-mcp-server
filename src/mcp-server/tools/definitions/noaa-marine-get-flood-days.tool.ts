@@ -11,10 +11,12 @@ import { stationNameGuard } from '@/mcp-server/tools/station-name-guard.js';
 import { getCoopsService } from '@/services/coops/coops-service.js';
 import {
   HTF_PROJECTION_SEVERITIES,
+  type HtfMonthlyCoverageRead,
   type HtfOutlookRead,
   type HtfProjectionsRead,
   resolveFloodYearRange,
   selectAnnualFloodYears,
+  selectPartialCoverageCandidateYears,
 } from '@/services/coops/flood-days.js';
 
 function formatNullableNumber(value: number | null): string {
@@ -23,6 +25,52 @@ function formatNullableNumber(value: number | null): string {
 
 function formatNullablePercent(value: number | null): string {
   return value === null ? 'n/a' : `${value}%`;
+}
+
+function formatYearMonth(year: number, month: number): string {
+  return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+function partialYearsNotice(
+  partialRows: readonly { through_month: number; year: number }[],
+): string {
+  const [first] = partialRows;
+  if (partialRows.length === 1 && first) {
+    return `Annual counts and percent_complete for ${first.year} reflect NOAA's processed months through ${formatYearMonth(first.year, first.through_month)} rather than the full calendar year or elapsed days to date.`;
+  }
+  const labels = partialRows.map(
+    (row) => `${row.year} (through ${formatYearMonth(row.year, row.through_month)})`,
+  );
+  const joined =
+    labels.length === 2
+      ? `${labels[0]} and ${labels[1]}`
+      : `${labels.slice(0, -1).join(', ')}, and ${labels.at(-1)}`;
+  return `Annual counts and percent_complete for ${joined} reflect NOAA's processed months through those cutoffs rather than full calendar years or elapsed days to date.`;
+}
+
+function monthlyCoverageNotice(
+  read: Exclude<HtfMonthlyCoverageRead, { kind: 'ok' }>,
+  stationId: string,
+  year: number,
+  isCurrentUtcYear: boolean,
+): string {
+  if (isCurrentUtcYear) {
+    if (read.kind === 'empty') {
+      return `CO-OPS returned no monthly high-tide flooding rows for station ${stationId} in ${year}, so through_month is omitted; ${year} counts and percent_complete cover only NOAA's processed months rather than elapsed days to date.`;
+    }
+    if (read.throttled) {
+      return `CO-OPS answered the ${year} monthly high-tide flooding coverage read for station ${stationId} with HTTP 403, which it returns while it throttles a burst of requests from one address, so through_month is omitted; ${year} counts and percent_complete cover only NOAA's processed months rather than elapsed days to date, and annual counts are unaffected. Wait a couple of minutes before calling again for the monthly cutoff, and space successive calls.`;
+    }
+    return `The ${year} monthly high-tide flooding coverage read for station ${stationId} failed, so through_month is omitted; ${year} counts and percent_complete cover only NOAA's processed months rather than elapsed days to date, and annual counts are unaffected. Retry to obtain the monthly cutoff.`;
+  }
+
+  if (read.kind === 'empty') {
+    return `CO-OPS returned no monthly high-tide flooding rows for station ${stationId} in ${year}, so monthly coverage for ${year} could not be verified and ${year} may still exclude recent unprocessed months; year_to_date and through_month are omitted.`;
+  }
+  if (read.throttled) {
+    return `CO-OPS answered the ${year} monthly high-tide flooding coverage read for station ${stationId} with HTTP 403, which it returns while it throttles a burst of requests from one address, so monthly coverage for ${year} could not be verified and ${year} may still exclude recent unprocessed months; annual counts are unaffected. Wait a couple of minutes before calling again to verify the monthly cutoff, and space successive calls.`;
+  }
+  return `The ${year} monthly high-tide flooding coverage read for station ${stationId} failed, so monthly coverage for ${year} could not be verified and ${year} may still exclude recent unprocessed months; annual counts are unaffected. Retry to verify the monthly cutoff.`;
 }
 
 function outlookNotice(read: Exclude<HtfOutlookRead, { kind: 'ok' }>, stationId: string): string {
@@ -50,7 +98,7 @@ function projectionsNotice(
 
 export const noaaMarineGetFloodDays = tool('noaa_marine_get_flood_days', {
   title: 'Get Flood Days',
-  description: `Annual high-tide flooding (HTF) day counts, the latest meteorological-year (May–April) flood outlook, and optional decadal sea-level-rise flood projections (2020–2100) for a CO-OPS water-level station. Annual rows report minor_days, moderate_days, and major_days alongside missing_days and percent_complete; severity counts are cumulative and overlapping (a major flood day is also counted in moderate_days and minor_days — never sum across severities), and null counts or completeness values are preserved rather than converted to zero. A row for the current UTC calendar year carries year_to_date: true to mark partial-year counts and completeness; earlier years omit it. Defaults follow UTC calendar years: omitting both begin_year and end_year returns the last 10 years (currentYear - 9 through currentYear), giving only begin_year runs through the current UTC year, and giving only end_year returns end_year - 9 through end_year. A window with no rows in the station's published history returns years: [] with a notice naming the station's published span. Pass include_projections: true to also fetch NOAA's flattened decadal projections across minor, moderate, and major severities and five sea-level-rise scenarios (low, int_low, intermediate, int_high, high). Optional outlook and projection reads run only after annual coverage is confirmed, degrade with distinct empty-vs-failed notices without failing the annual counts, and omit projections with zero extra requests when include_projections is false. For observed water levels, paired tide predictions, and station flood thresholds, use noaa_marine_get_water_level; for monthly mean water levels and relative sea-level trends, use noaa_marine_get_monthly_means. Use noaa_marine_find_stations with types=["water_level"] first to resolve a place name or location to a station ID.`,
+  description: `Annual high-tide flooding (HTF) day counts, the latest meteorological-year (May–April) flood outlook, and optional decadal sea-level-rise flood projections (2020–2100) for a CO-OPS water-level station. Annual rows report minor_days, moderate_days, and major_days alongside missing_days and percent_complete; severity counts are cumulative and overlapping (a major flood day is also counted in moderate_days and minor_days — never sum across severities), and null counts or completeness values are preserved rather than converted to zero. Partial years (verified against NOAA's monthly HTF coverage, which typically lags by about two months — including the prior calendar year before November–December are processed) carry year_to_date: true and through_month (1–12), with counts and percent_complete covering only NOAA's processed months through that cutoff rather than a full calendar year or elapsed days to date; verified 12-month years omit both fields. Defaults follow UTC calendar years: omitting both begin_year and end_year returns the last 10 years (currentYear - 9 through currentYear), giving only begin_year runs through the current UTC year, and giving only end_year returns end_year - 9 through end_year. A window with no rows in the station's published history returns years: [] with a notice naming the station's published span. Pass include_projections: true to also fetch NOAA's flattened decadal projections across minor, moderate, and major severities and five sea-level-rise scenarios (low, int_low, intermediate, int_high, high). Optional outlook, projection, and recent-year monthly coverage reads run in parallel only after annual coverage is confirmed (historical-only windows spend zero monthly requests), degrade with distinct notices without failing the annual counts, and omit projections with zero extra requests when include_projections is false. For observed water levels, paired tide predictions, and station flood thresholds, use noaa_marine_get_water_level; for monthly mean water levels and relative sea-level trends, use noaa_marine_get_monthly_means. Use noaa_marine_find_stations with types=["water_level"] first to resolve a place name or location to a station ID.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -135,13 +183,22 @@ export const noaaMarineGetFloodDays = tool('noaa_marine_get_flood_days', {
               .number()
               .nullable()
               .describe(
-                'Percentage of the year with valid gauge data (NOAA percent_completeness, 0–100). For the current UTC year (year_to_date: true), computed against elapsed days in the year rather than a full calendar year. Null when absent.',
+                'Percentage of NOAA-processed days in the year with valid gauge data (NOAA percent_completeness, 0–100). For a partial year (year_to_date: true), reflects only the months NOAA has processed through through_month rather than a full calendar year or elapsed days to date. Null when absent.',
               ),
             year_to_date: z
               .boolean()
               .optional()
               .describe(
-                'True only when year equals the current UTC year, indicating counts and percent_complete reflect the year to date rather than a completed calendar year. Omitted on earlier or future years.',
+                "True when the year has partial NOAA-processed coverage rather than a complete 12-month calendar year (verified against NOAA's monthly HTF coverage with through_month < 12, or kept as a fallback on the current UTC year when monthly coverage is unavailable). Omitted on verified 12-month years, historical years, and unverified prior years.",
+              ),
+            through_month: z
+              .number()
+              .int()
+              .min(1)
+              .max(12)
+              .optional()
+              .describe(
+                "Last calendar month (1–11) included in NOAA-processed counts for a partial year (present alongside year_to_date: true when verified against NOAA's monthly HTF coverage and less than 12). Omitted on verified 12-month years, historical years, or when monthly coverage could not be verified.",
               ),
           })
           .describe('One calendar year of CO-OPS high-tide flooding counts.'),
@@ -241,7 +298,7 @@ export const noaaMarineGetFloodDays = tool('noaa_marine_get_flood_days', {
       .string()
       .optional()
       .describe(
-        'Station published span when no annual rows fall in the requested window, and why outlook or projections is absent when empty or failed (including temporary CO-OPS throttling wait guidance) — whichever apply, composed into one string.',
+        'Station published span when no annual rows fall in the requested window, partial-year processed-month cutoffs (YYYY-MM) or unverified monthly-coverage fallbacks, and why outlook or projections is absent when empty or failed (including temporary CO-OPS throttling wait guidance) — whichever apply, composed into one string.',
       ),
   },
 
@@ -293,7 +350,10 @@ export const noaaMarineGetFloodDays = tool('noaa_marine_get_flood_days', {
       });
     }
 
-    const range = resolveFloodYearRange(input.begin_year, input.end_year);
+    const now = new Date();
+    const currentUtcYear = now.getUTCFullYear();
+    const currentUtcMonth = now.getUTCMonth() + 1;
+    const range = resolveFloodYearRange(input.begin_year, input.end_year, currentUtcYear);
     if (!range.ok) {
       throw ctx.fail('invalid_year_range', range.error);
     }
@@ -330,19 +390,37 @@ export const noaaMarineGetFloodDays = tool('noaa_marine_get_flood_days', {
       );
     }
 
+    const windowRows = annual.rows.filter(
+      (row) => row.year >= range.beginYear && row.year <= range.endYear,
+    );
+    const candidateYears = selectPartialCoverageCandidateYears(
+      windowRows,
+      annual.publishedEndYear,
+      range.currentUtcYear,
+      currentUtcMonth,
+    );
+
     // Annual coverage confirmed — run optional reads in parallel without failing annual rows.
-    const [outlookRead, projectionsRead] = await Promise.all([
+    const [outlookRead, projectionsRead, monthlyReads] = await Promise.all([
       svc.readHtfAnnualOutlook(input.station_id, ctx),
       input.include_projections
         ? svc.readHtfDecadalProjections(input.station_id, ctx)
         : Promise.resolve(undefined),
+      Promise.all(
+        candidateYears.map(
+          async (year) =>
+            [year, await svc.readHtfMonthlyCoverage(input.station_id, year, ctx)] as const,
+        ),
+      ),
     ]);
 
+    const monthlyCoverage = new Map<number, HtfMonthlyCoverageRead>(monthlyReads);
     const years = selectAnnualFloodYears(
       annual,
       range.beginYear,
       range.endYear,
       range.currentUtcYear,
+      monthlyCoverage,
     );
 
     const notices: string[] = [];
@@ -354,6 +432,19 @@ export const noaaMarineGetFloodDays = tool('noaa_marine_get_flood_days', {
       notices.push(
         `CO-OPS publishes annual high-tide flooding counts for station ${input.station_id} for ${annual.publishedStartYear}–${annual.publishedEndYear}; no annual rows fall in ${range.beginYear}–${range.endYear}.`,
       );
+    }
+    const partialRows = years.filter(
+      (row): row is typeof row & { through_month: number } => row.through_month !== undefined,
+    );
+    if (partialRows.length > 0) {
+      notices.push(partialYearsNotice(partialRows));
+    }
+    for (const [year, read] of monthlyReads) {
+      if (read.kind !== 'ok') {
+        notices.push(
+          monthlyCoverageNotice(read, input.station_id, year, year === range.currentUtcYear),
+        );
+      }
     }
     if (outlookRead.kind !== 'ok') {
       notices.push(outlookNotice(outlookRead, input.station_id));
@@ -370,6 +461,7 @@ export const noaaMarineGetFloodDays = tool('noaa_marine_get_flood_days', {
       begin_year: range.beginYear,
       end_year: range.endYear,
       years_returned: years.length,
+      partial_years_checked: candidateYears.length,
       has_outlook: outlookRead.kind === 'ok',
       projections_returned: projectionsRead?.kind === 'ok' ? projectionsRead.projections.length : 0,
     });
@@ -405,7 +497,12 @@ export const noaaMarineGetFloodDays = tool('noaa_marine_get_flood_days', {
       lines.push('No annual flood-day records in the requested year range.');
     } else {
       for (const y of result.years) {
-        const ytd = y.year_to_date ? ' [year_to_date]' : '';
+        const flags: string[] = [];
+        if (y.year_to_date) flags.push('year_to_date');
+        if (y.through_month !== undefined) {
+          flags.push(`through ${formatYearMonth(y.year, y.through_month)}`);
+        }
+        const ytd = flags.length > 0 ? ` [${flags.join(', ')}]` : '';
         lines.push(
           `${y.year}: minor ${formatNullableNumber(y.minor_days)} · moderate ${formatNullableNumber(y.moderate_days)} · major ${formatNullableNumber(y.major_days)} · missing ${formatNullableNumber(y.missing_days)} d · completeness ${formatNullablePercent(y.percent_complete)}${ytd}`,
         );

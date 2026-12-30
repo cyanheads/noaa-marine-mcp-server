@@ -738,8 +738,8 @@ describe('noaaMarineGetCurrents', () => {
     });
 
     it('keeps predictions_unavailable for a cataloged ID sent in another letter case', async () => {
-      // CO-OPS reads current IDs case-insensitively (`act4176` returns ACT4176's predictions), so
-      // `pct1676` is the cataloged weak-and-variable station PCT1676, not an unknown ID.
+      // `pct1676` resolves to the cataloged weak-and-variable station `PCT1676` before calling
+      // CO-OPS, so it is reported as `predictions_unavailable`, not an unknown ID.
       const http = installCoopsFake((endpoint) =>
         Response.json(
           endpoint === 'catalog'
@@ -768,9 +768,10 @@ describe('noaaMarineGetCurrents', () => {
           error: { message: string; data?: { reason?: string } };
         };
 
+        expect(callsTo(http, 'data')[0]?.searchParams.get('station')).toBe('PCT1676');
         expect(error.data?.reason).toBe('predictions_unavailable');
         expect(error.message).toBe(
-          'CO-OPS publishes no current predictions for station pct1676, though it is in the current-predictions catalog.',
+          'CO-OPS publishes no current predictions for station PCT1676, though it is in the current-predictions catalog.',
         );
       } finally {
         http.restore();
@@ -1536,6 +1537,9 @@ describe('noaaMarineGetCurrents', () => {
     const MDAPI_CB0102 = loadFixtureText('mdapi-cb0102-expanded.json');
     const MDAPI_PUG1701 = loadFixtureText('mdapi-PUG1701-expanded.json');
     const MDAPI_ACT4176 = loadFixtureText('mdapi-ACT4176-expanded.json');
+    const MDAPI_SFB1201 = loadFixtureText('mdapi-SFB1201-expanded.json');
+    const MI0101_LSTLDT = loadFixtureText('currents-mi0101-bin4-english-lstldt.json');
+    const CB0102_PREDS = loadFixtureText('currents-predictions-cb0102-20261226.json');
 
     const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
       result.content.map((b) => (b as { text?: string }).text ?? '').join('\n');
@@ -1924,7 +1928,15 @@ describe('noaaMarineGetCurrents', () => {
         bin: 4,
       });
       expect(emptyWindow.structuredContent).toMatchObject({
-        error: { code: JsonRpcErrorCode.NotFound, data: { reason: 'no_data' } },
+        error: {
+          code: JsonRpcErrorCode.NotFound,
+          data: {
+            reason: 'no_data',
+            recovery: {
+              hint: expect.stringContaining('2004-05-14 to present'),
+            },
+          },
+        },
       });
 
       // Unreadable mdapi must NEVER fabricate no_current_meter — returns no_data.
@@ -2049,6 +2061,1056 @@ describe('noaaMarineGetCurrents', () => {
       expect((condDst.structuredContent as { notice?: string }).notice).toContain(
         'if this station keeps daylight time',
       );
+    });
+
+    it('characterization: preserves exact predicted station_not_found hint, 0 catalog calls on cold exact-case observed success, and generic no_data fallback when mdapi is down', async () => {
+      const predictedHint =
+        'Use noaa_marine_find_stations with types=["current"] to obtain a valid current station ID like ACT4176.';
+
+      // Predicted station_error and unclassifiable HTTP 400 carry the exact predicted hint.
+      for (const responseFactory of [
+        () =>
+          Response.json(
+            { error: { message: 'Wrong Station ID: Please submit a valid station ID' } },
+            { status: 400 },
+          ),
+        () => new Response('<<not json>>', { status: 400 }),
+      ]) {
+        setupCoops();
+        const http = installCoopsFake((endpoint) =>
+          endpoint === 'catalog' ? Response.json({ stations: [] }) : responseFactory(),
+        );
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'XQZ1234',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'predicted',
+          });
+          expect(res.structuredContent).toMatchObject({
+            error: {
+              code: JsonRpcErrorCode.NotFound,
+              data: { reason: 'station_not_found', recovery: { hint: predictedHint } },
+            },
+          });
+        } finally {
+          http.restore();
+        }
+      }
+
+      // Cold exact-case observed happy path spends 0 catalog calls.
+      setupCoops();
+      const httpObs = installCoopsFake((endpoint) => {
+        if (endpoint === 'data') {
+          return new Response(CB_ENGLISH_GMT, { headers: { 'content-type': 'application/json' } });
+        }
+        if (endpoint === 'station') {
+          return new Response(MDAPI_CB0102, { headers: { 'content-type': 'application/json' } });
+        }
+        throw new Error(`Unexpected ${endpoint}`);
+      });
+      try {
+        const res = await runToolContract(noaaMarineGetCurrents, {
+          station_id: 'cb0102',
+          begin_date: '2026-12-26',
+          end_date: '2026-12-26',
+          series: 'observed',
+        });
+        expect(res.isError).toBeFalsy();
+        expect(callsTo(httpObs, 'catalog')).toHaveLength(0);
+        expect(callsTo(httpObs, 'data')).toHaveLength(1);
+      } finally {
+        httpObs.restore();
+      }
+
+      // Observed no_data body error and HTTP 200 empty/all-blank rows fall back to generic recovery when mdapi fails.
+      for (const dataBody of [
+        JSON.stringify({ error: { message: 'No data was found.' } }),
+        JSON.stringify({ metadata: { id: 'cb0102', name: 'Cape Henry LB 2CH' }, data: [] }),
+        JSON.stringify({
+          metadata: { id: 'cb0102', name: 'Cape Henry LB 2CH' },
+          data: [{ t: '2026-12-26 00:00', s: '', d: '', b: '4' }],
+        }),
+      ]) {
+        setupCoops();
+        const httpEmpty = installCoopsFake((endpoint) => {
+          if (endpoint === 'data') {
+            return new Response(dataBody, { headers: { 'content-type': 'application/json' } });
+          }
+          if (endpoint === 'station') return new Response('down', { status: 503 });
+          throw new Error(`Unexpected ${endpoint}`);
+        });
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'cb0102',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'observed',
+          });
+          expect(res.structuredContent).toMatchObject({
+            error: {
+              code: JsonRpcErrorCode.NotFound,
+              data: {
+                reason: 'no_data',
+                recovery: {
+                  hint: 'Try a different date range within the meter deployment period, or use series="predicted" for tidal-current predictions.',
+                },
+              },
+            },
+          });
+        } finally {
+          httpEmpty.restore();
+        }
+      }
+    });
+
+    describe('observed-mode recovery hints (#82)', () => {
+      it('attaches observed-mode recovery hint on both station_error and unclassifiable HTTP 400 station_not_found throws', async () => {
+        for (const responseFactory of [
+          () => new Response(ERR_ZZ9999, { status: 400 }),
+          () => new Response('<<not json>>', { status: 400 }),
+        ]) {
+          setupCoops();
+          const http = installCoopsFake((endpoint) => {
+            if (endpoint === 'data') return responseFactory();
+            if (endpoint === 'catalog') return Response.json({ stations: [] });
+            throw new Error(`Unexpected ${endpoint}`);
+          });
+          try {
+            const res = await runToolContract(noaaMarineGetCurrents, {
+              station_id: 'zz9999',
+              begin_date: '2026-12-26',
+              end_date: '2026-12-26',
+              series: 'observed',
+            });
+            const err = (
+              res.structuredContent as {
+                error: { code: number; data?: { reason?: string; recovery?: { hint?: string } } };
+              }
+            ).error;
+            const hint = err.data?.recovery?.hint ?? '';
+            const text = textOf(res);
+
+            expect(res.isError).toBe(true);
+            expect(err.code).toBe(JsonRpcErrorCode.NotFound);
+            expect(err.data?.reason).toBe('station_not_found');
+            expect(hint).toContain('source="coops"');
+            expect(hint).toContain('observed_currents: true');
+            expect(hint).toContain('PUG1701');
+            expect(hint).toContain('bin');
+            expect(hint).not.toContain('types=["current"]');
+            expect(hint).not.toContain('types: ["current"]');
+            expect(hint).not.toContain('prediction_class');
+            expect(hint).not.toContain('ACT4176');
+            expect(text).toContain(hint);
+          } finally {
+            http.restore();
+          }
+        }
+      });
+
+      it('covers observed mode in static errors[] and input.station_id.describe() without dropping predicted guidance', () => {
+        const schema = z.toJSONSchema(noaaMarineGetCurrents.input, { io: 'input' }) as {
+          properties: Record<string, { description?: string }>;
+        };
+        const stationDesc = schema.properties.station_id?.description ?? '';
+        expect(stationDesc).toContain('types=["current"]');
+        expect(stationDesc).toContain('ACT4176');
+        expect(stationDesc).toContain('source="coops"');
+        expect(stationDesc).toContain('observed_currents: true');
+
+        const byReason = new Map(
+          (noaaMarineGetCurrents.errors ?? []).map((e) => [e.reason, e.recovery]),
+        );
+        const nameGiven = byReason.get('station_name_given') ?? '';
+        expect(nameGiven).toContain('types=["current"]');
+        expect(nameGiven).toContain('prediction_class');
+        expect(nameGiven).toContain('source="coops"');
+        expect(nameGiven).toContain('observed_currents: true');
+
+        const notFoundRec = byReason.get('station_not_found') ?? '';
+        expect(notFoundRec).toContain('types=["current"]');
+        expect(notFoundRec).toContain('ACT4176');
+        expect(notFoundRec).toContain('source="coops"');
+        expect(notFoundRec).toContain('observed_currents: true');
+
+        const noMeter = byReason.get('no_current_meter') ?? '';
+        expect(noMeter).toContain('source="coops"');
+        expect(noMeter).toContain('observed_currents: true');
+      });
+    });
+
+    describe('canonical catalog casing (#85)', () => {
+      const CURRENTS_CATALOG = [
+        { id: 'cb0102', name: 'Cape Henry LB 2CH', lat: 36.9594, lng: -76.0128, observedst: true },
+        { id: 'mi0101', name: 'Miami LB M', lat: 25.7685, lng: -80.0833, observedst: true },
+      ];
+      const CURRENT_PREDICTIONS_CATALOG = [
+        {
+          id: 'ACT4176',
+          name: 'Maurice River entrance',
+          lat: 39.2167,
+          lng: -75.045,
+          currbin: 1,
+          type: 'S',
+        },
+        {
+          id: 'PUG1701',
+          name: 'Deception Pass (Narrows)',
+          lat: 48.4062,
+          lng: -122.6431,
+          currbin: 33,
+          type: 'H',
+        },
+        {
+          id: 'SFB1201',
+          name: 'San Francisco Bay Entrance',
+          lat: 37.8106,
+          lng: -122.502,
+          currbin: 10,
+          type: 'H',
+        },
+        {
+          id: 'cb0102',
+          name: 'Cape Henry LB 2CH',
+          lat: 36.9594,
+          lng: -76.0128,
+          currbin: 14,
+          type: 'H',
+        },
+      ];
+
+      /** Strict case-sensitive CO-OPS fake matching live CO-OPS behavior. */
+      function installCaseSensitiveCoops() {
+        return installCoopsFake((endpoint, url) => {
+          if (endpoint === 'catalog') {
+            const type = url.searchParams.get('type');
+            if (type === 'currents') return Response.json({ stations: CURRENTS_CATALOG });
+            if (type === 'currentpredictions') {
+              return Response.json({ stations: CURRENT_PREDICTIONS_CATALOG });
+            }
+            if (type === 'waterlevels') {
+              return Response.json({
+                stations: [
+                  { id: '9447130', name: 'Seattle', lat: 47.6, lng: -122.33, state: 'WA' },
+                ],
+              });
+            }
+            return Response.json({ stations: [] });
+          }
+          if (endpoint === 'station') {
+            const file = url.pathname.split('/').pop();
+            if (file === 'PUG1701.json') {
+              return new Response(MDAPI_PUG1701, {
+                headers: { 'content-type': 'application/json' },
+              });
+            }
+            if (file === 'cb0102.json') {
+              return new Response(MDAPI_CB0102, {
+                headers: { 'content-type': 'application/json' },
+              });
+            }
+            if (file === 'SFB1201.json') {
+              return new Response(MDAPI_SFB1201, {
+                headers: { 'content-type': 'application/json' },
+              });
+            }
+            return Response.json(
+              {
+                errorMsg: `No station was found for id ${file?.replace('.json', '')}`,
+                errorCode: 404,
+              },
+              { status: 404 },
+            );
+          }
+          if (endpoint === 'data') {
+            const product = url.searchParams.get('product');
+            const station = url.searchParams.get('station');
+            const bin = url.searchParams.get('bin');
+            if (product === 'currents') {
+              if (station === 'PUG1701') {
+                if (!bin) return new Response(ERR_PUG_NOBIN, { status: 400 });
+                return new Response(PUG_BIN33, { headers: { 'content-type': 'application/json' } });
+              }
+              if (station === 'cb0102') {
+                return new Response(CB_ENGLISH_GMT, {
+                  headers: { 'content-type': 'application/json' },
+                });
+              }
+              if (station === 'mi0101') {
+                return new Response(MI0101_LSTLDT, {
+                  headers: { 'content-type': 'application/json' },
+                });
+              }
+              if (station === 'SFB1201') {
+                return new Response(ERR_PRODUCT_NOT_OFFERED, {
+                  headers: { 'content-type': 'application/json' },
+                });
+              }
+              if (station === '9447130') return new Response(ERR_9447130, { status: 400 });
+              return new Response(ERR_ZZ9999, { status: 400 });
+            }
+            if (product === 'currents_predictions') {
+              if (station === 'cb0102') {
+                return new Response(CB0102_PREDS, {
+                  headers: { 'content-type': 'application/json' },
+                });
+              }
+              if (station === 'ACT4176') {
+                return Response.json({
+                  current_predictions: { cp: MAX_SLACK_EVENTS },
+                });
+              }
+              return Response.json(
+                { error: { message: 'Wrong Station ID: Please submit a valid station ID' } },
+                { status: 400 },
+              );
+            }
+          }
+          throw new Error(`Unexpected ${endpoint}: ${url}`);
+        });
+      }
+
+      it('resolves cold wrong-case observed IDs (pug1701, CB0102, MI0101), echoes canonical station_id, and fetches canonical mdapi metadata', async () => {
+        // 1. pug1701 with bin=33 → resolves to PUG1701 via currentpredictions, retries once.
+        const httpPug = installCaseSensitiveCoops();
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'pug1701',
+            begin_date: '2017-05-01',
+            end_date: '2017-05-01',
+            series: 'observed',
+            bin: 33,
+          });
+          expect(res.isError).toBeFalsy();
+          expect(res.structuredContent).toMatchObject({
+            station_id: 'PUG1701',
+            station_name: 'Deception Pass (Narrows)',
+            bin: 33,
+            depth: 17.59,
+          });
+          expect(textOf(res)).toContain('(PUG1701)');
+          expect(callsTo(httpPug, 'data').map((u) => u.searchParams.get('station'))).toEqual([
+            'pug1701',
+            'PUG1701',
+          ]);
+          expect(callsTo(httpPug, 'station').map((u) => u.pathname)).toEqual([
+            '/mdapi/prod/webapi/stations/PUG1701.json',
+          ]);
+        } finally {
+          httpPug.restore();
+        }
+
+        // 2. pug1701 without bin → resolves to PUG1701 and returns bin_required with PUG1701 mdapi bins.
+        setupCoops();
+        const httpPugNoBin = installCaseSensitiveCoops();
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'pug1701',
+            begin_date: '2017-05-01',
+            end_date: '2017-05-01',
+            series: 'observed',
+          });
+          expect(res.isError).toBe(true);
+          expect(res.structuredContent).toMatchObject({
+            error: {
+              code: JsonRpcErrorCode.InvalidParams,
+              message: expect.stringContaining('PUG1701'),
+              data: {
+                reason: 'bin_required',
+                available_bins: expect.arrayContaining([1, 33, 34]),
+              },
+            },
+          });
+          expect(callsTo(httpPugNoBin, 'station').map((u) => u.pathname)).toEqual([
+            '/mdapi/prod/webapi/stations/PUG1701.json',
+          ]);
+        } finally {
+          httpPugNoBin.restore();
+        }
+
+        // 3. CB0102 → resolves to cb0102 from currents (1 catalog call only), retries once.
+        setupCoops();
+        const httpCb = installCaseSensitiveCoops();
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'CB0102',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'observed',
+          });
+          expect(res.isError).toBeFalsy();
+          expect(res.structuredContent).toMatchObject({
+            station_id: 'cb0102',
+            station_name: 'Cape Henry LB 2CH',
+            bin: 4,
+            depth: 21.39,
+          });
+          expect(textOf(res)).toContain('(cb0102)');
+          expect(callsTo(httpCb, 'catalog').map((u) => u.searchParams.get('type'))).toEqual([
+            'currents',
+          ]);
+          expect(callsTo(httpCb, 'data').map((u) => u.searchParams.get('station'))).toEqual([
+            'CB0102',
+            'cb0102',
+          ]);
+
+          // Warm follow-up with wrong case spends 0 catalog calls and sends canonical ID on first datagetter call.
+          const beforeData = callsTo(httpCb, 'data').length;
+          const beforeCatalog = callsTo(httpCb, 'catalog').length;
+          const warm = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'MI0101',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'observed',
+          });
+          expect(warm.isError).toBeFalsy();
+          expect(warm.structuredContent).toMatchObject({
+            station_id: 'mi0101',
+            station_name: 'Miami LB M',
+            bin: 4,
+          });
+          expect(callsTo(httpCb, 'catalog')).toHaveLength(beforeCatalog);
+          expect(
+            callsTo(httpCb, 'data')
+              .slice(beforeData)
+              .map((u) => u.searchParams.get('station')),
+          ).toEqual(['mi0101']);
+        } finally {
+          httpCb.restore();
+        }
+      });
+
+      it('resolves cold MI0101 (meter-only) to mi0101 and never retries unknown zz9999, gauge 9447130, or uncataloged xyz1234', async () => {
+        const httpMi = installCaseSensitiveCoops();
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'MI0101',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'observed',
+          });
+          expect(res.isError).toBeFalsy();
+          expect(res.structuredContent).toMatchObject({
+            station_id: 'mi0101',
+            station_name: 'Miami LB M',
+            bin: 4,
+          });
+          expect(textOf(res)).toContain('(mi0101)');
+        } finally {
+          httpMi.restore();
+        }
+
+        // Unknown zz9999: 1 datagetter call, 0 retries, no duplicate catalog fetches.
+        setupCoops();
+        const httpUnknown = installCaseSensitiveCoops();
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'zz9999',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'observed',
+          });
+          expect(res.structuredContent).toMatchObject({
+            error: { code: JsonRpcErrorCode.NotFound, data: { reason: 'station_not_found' } },
+          });
+          expect(callsTo(httpUnknown, 'data')).toHaveLength(1);
+          const catalogTypes = callsTo(httpUnknown, 'catalog').map((u) =>
+            u.searchParams.get('type'),
+          );
+          expect(new Set(catalogTypes).size).toBe(catalogTypes.length);
+        } finally {
+          httpUnknown.restore();
+        }
+
+        // Water-level gauge 9447130: 1 datagetter call, 0 retries, still no_current_meter.
+        setupCoops();
+        const httpGauge = installCaseSensitiveCoops();
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: '9447130',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'observed',
+          });
+          expect(res.structuredContent).toMatchObject({
+            error: { code: JsonRpcErrorCode.NotFound, data: { reason: 'no_current_meter' } },
+          });
+          expect(callsTo(httpGauge, 'data')).toHaveLength(1);
+        } finally {
+          httpGauge.restore();
+        }
+
+        // Uncataloged mixed/lowercase xyz1234: never guessed as XYZ1234, 1 datagetter call only.
+        setupCoops();
+        const httpUncat = installCaseSensitiveCoops();
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'xyz1234',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'observed',
+          });
+          expect(res.structuredContent).toMatchObject({
+            error: { code: JsonRpcErrorCode.NotFound, data: { reason: 'station_not_found' } },
+          });
+          expect(callsTo(httpUncat, 'data').map((u) => u.searchParams.get('station'))).toEqual([
+            'xyz1234',
+          ]);
+        } finally {
+          httpUncat.restore();
+        }
+      });
+
+      it('resolves predicted CB0102 and act4176 via currentpredictions before datagetter (0 extra requests) and falls back cleanly on catalog failure', async () => {
+        const http = installCaseSensitiveCoops();
+        try {
+          const cbPred = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'CB0102',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'predicted',
+          });
+          expect(cbPred.isError).toBeFalsy();
+          expect(cbPred.structuredContent).toMatchObject({
+            station_id: 'cb0102',
+            station_name: 'Cape Henry LB 2CH',
+            bin: 14,
+            depth: 55,
+          });
+          expect((cbPred.structuredContent as { events: unknown[] }).events).toHaveLength(8);
+          expect(textOf(cbPred)).toContain('(cb0102)');
+          expect(callsTo(http, 'catalog')).toHaveLength(1);
+          expect(callsTo(http, 'data').map((u) => u.searchParams.get('station'))).toEqual([
+            'cb0102',
+          ]);
+
+          const actPred = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'act4176',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'predicted',
+          });
+          expect(actPred.isError).toBeFalsy();
+          expect(actPred.structuredContent).toMatchObject({
+            station_id: 'ACT4176',
+            station_name: 'Maurice River entrance',
+          });
+          expect(textOf(actPred)).toContain('(ACT4176)');
+          expect(callsTo(http, 'catalog')).toHaveLength(1);
+          expect(callsTo(http, 'data').map((u) => u.searchParams.get('station'))).toEqual([
+            'cb0102',
+            'ACT4176',
+          ]);
+        } finally {
+          http.restore();
+        }
+
+        // Catalog failure falls back cleanly to input.station_id (404 avoids retry backoff sleeps).
+        setupCoops();
+        const httpDown = installCoopsFake((endpoint) => {
+          if (endpoint === 'catalog') return new Response('gone', { status: 404 });
+          return Response.json({ current_predictions: { cp: MAX_SLACK_EVENTS } });
+        });
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'ACT4176',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'predicted',
+          });
+          expect(res.isError).toBeFalsy();
+          expect(res.structuredContent).toMatchObject({ station_id: 'ACT4176' });
+          expect(callsTo(httpDown, 'data').map((u) => u.searchParams.get('station'))).toEqual([
+            'ACT4176',
+          ]);
+        } finally {
+          httpDown.restore();
+        }
+
+        // Output station_id description reflects canonical catalog spelling.
+        const outSchema = z.toJSONSchema(noaaMarineGetCurrents.output) as {
+          properties: Record<string, { description?: string }>;
+        };
+        expect(outSchema.properties.station_id?.description).toContain('letter case');
+      });
+
+      it('retries at most once when canonical retry also fails, and routes retry bin_unavailable through canonical mdapi', async () => {
+        // 1. Canonical retry still returns HTTP 400 -> stops after 1 retry (2 data calls total), never loops.
+        const httpAlways400 = installCoopsFake((endpoint, url) => {
+          if (endpoint === 'catalog') {
+            return Response.json({
+              stations: url.searchParams.get('type') === 'currents' ? CURRENTS_CATALOG : [],
+            });
+          }
+          if (endpoint === 'data') return new Response('<<not json>>', { status: 400 });
+          throw new Error(`Unexpected ${endpoint}`);
+        });
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'CB0102',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'observed',
+          });
+          const err = (
+            res.structuredContent as {
+              error: { data?: { reason?: string; recovery?: { hint?: string } } };
+            }
+          ).error;
+          expect(err.data?.reason).toBe('station_not_found');
+          expect(err.data?.recovery?.hint).toContain('source="coops"');
+          expect(callsTo(httpAlways400, 'data').map((u) => u.searchParams.get('station'))).toEqual([
+            'CB0102',
+            'cb0102',
+          ]);
+        } finally {
+          httpAlways400.restore();
+        }
+
+        // 2. Cold wrong-case CB0102 with bin=999 -> retries as cb0102 -> bin_unavailable with cb0102 mdapi bins.
+        setupCoops();
+        const httpBin = installCoopsFake((endpoint, url) => {
+          if (endpoint === 'catalog') {
+            return Response.json({
+              stations: url.searchParams.get('type') === 'currents' ? CURRENTS_CATALOG : [],
+            });
+          }
+          if (endpoint === 'data') {
+            return url.searchParams.get('station') === 'cb0102'
+              ? new Response(ERR_BIN999, { status: 400 })
+              : new Response(ERR_ZZ9999, { status: 400 });
+          }
+          if (endpoint === 'station' && url.pathname.endsWith('/cb0102.json')) {
+            return new Response(MDAPI_CB0102, { headers: { 'content-type': 'application/json' } });
+          }
+          throw new Error(`Unexpected ${endpoint}: ${url}`);
+        });
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'CB0102',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'observed',
+            bin: 999,
+          });
+          expect(res.structuredContent).toMatchObject({
+            error: {
+              code: JsonRpcErrorCode.InvalidParams,
+              message: expect.stringContaining('cb0102'),
+              data: {
+                reason: 'bin_unavailable',
+                available_bins: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+              },
+            },
+          });
+          expect(callsTo(httpBin, 'station').map((u) => u.pathname)).toEqual([
+            '/mdapi/prod/webapi/stations/cb0102.json',
+          ]);
+        } finally {
+          httpBin.restore();
+        }
+      });
+
+      it('honors catalog TTL in cachedCanonicalCurrentId and propagates caller cancellation in resolveCanonicalCurrentId', async () => {
+        const { getCoopsService } = await import('@/services/coops/coops-service.js');
+        const svc = getCoopsService();
+        const http = installCaseSensitiveCoops();
+        try {
+          vi.useFakeTimers({ toFake: ['Date'] });
+          vi.setSystemTime(new Date('2026-12-26T00:00:00Z'));
+          const ctx = createMockContext();
+          expect(svc.cachedCanonicalCurrentId('CB0102')).toBeUndefined();
+          expect(await svc.resolveCanonicalCurrentId('CB0102', ctx)).toBe('cb0102');
+          expect(svc.cachedCanonicalCurrentId('CB0102')).toBe('cb0102');
+          expect(callsTo(http, 'catalog')).toHaveLength(1);
+
+          // Advance past 6-hour cache TTL → cachedCanonicalCurrentId expires without fetching.
+          vi.setSystemTime(new Date('2026-12-26T06:00:01Z'));
+          expect(svc.cachedCanonicalCurrentId('CB0102')).toBeUndefined();
+          expect(callsTo(http, 'catalog')).toHaveLength(1);
+
+          // Pre-aborted caller signal propagates instead of degrading to undefined.
+          const ac = new AbortController();
+          ac.abort(new Error('caller cancelled'));
+          await expect(
+            svc.resolveCanonicalCurrentId('CB0102', createMockContext({ signal: ac.signal })),
+          ).rejects.toThrow('caller cancelled');
+        } finally {
+          vi.useRealTimers();
+          http.restore();
+        }
+      });
+    });
+
+    describe('deployment period in observed no_data recovery (#86)', () => {
+      it('reports SFB1201 deployment 2012-05-19 through 2012-09-11 across all three observed no_data paths and never uses last_good_data', async () => {
+        // Path 1: product_not_offered (outside deployment: 2026-12-26) — 0 extra station calls (1 total).
+        const http1 = installCoopsFake((endpoint) => {
+          if (endpoint === 'data') {
+            return new Response(ERR_PRODUCT_NOT_OFFERED, {
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          if (endpoint === 'station') {
+            return new Response(MDAPI_SFB1201, { headers: { 'content-type': 'application/json' } });
+          }
+          throw new Error(`Unexpected ${endpoint}`);
+        });
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'SFB1201',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'observed',
+            bin: 10,
+          });
+          const hint =
+            (res.structuredContent as { error: { data?: { recovery?: { hint?: string } } } }).error
+              .data?.recovery?.hint ?? '';
+          expect(res.structuredContent).toMatchObject({
+            error: { code: JsonRpcErrorCode.NotFound, data: { reason: 'no_data' } },
+          });
+          expect(hint).toContain('2012-05-19 through 2012-09-11');
+          expect(hint).toContain('outside the requested dates');
+          expect(hint).not.toContain('2012-07-19');
+          expect(textOf(res)).toContain(hint);
+          expect(callsTo(http1, 'station')).toHaveLength(1);
+        } finally {
+          http1.restore();
+        }
+
+        // Path 2: no_data CO-OPS body error (inside deployment: 2012-06-15) — distinguishes overlap.
+        setupCoops();
+        const http2 = installCoopsFake((endpoint) => {
+          if (endpoint === 'data') {
+            return Response.json({ error: { message: 'No data was found.' } });
+          }
+          if (endpoint === 'station') {
+            return new Response(MDAPI_SFB1201, { headers: { 'content-type': 'application/json' } });
+          }
+          throw new Error(`Unexpected ${endpoint}`);
+        });
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'SFB1201',
+            begin_date: '2012-06-15',
+            end_date: '2012-06-15',
+            series: 'observed',
+            bin: 10,
+          });
+          const hint =
+            (res.structuredContent as { error: { data?: { recovery?: { hint?: string } } } }).error
+              .data?.recovery?.hint ?? '';
+          expect(hint).toContain('2012-05-19 through 2012-09-11');
+          expect(hint).toContain('overlap');
+          expect(hint).not.toContain('outside the requested dates');
+          expect(textOf(res)).toContain(hint);
+        } finally {
+          http2.restore();
+        }
+
+        // Path 3: HTTP 200 empty/all-blank rows (before deployment: 2012-05-10).
+        for (const payload of [
+          { metadata: { id: 'SFB1201', name: 'San Francisco Bay Entrance' }, data: [] },
+          {
+            metadata: { id: 'SFB1201', name: 'San Francisco Bay Entrance' },
+            data: [{ t: '2012-05-10 00:00', s: '', d: '', b: '10' }],
+          },
+        ]) {
+          setupCoops();
+          const http3 = installCoopsFake((endpoint) => {
+            if (endpoint === 'data') return Response.json(payload);
+            if (endpoint === 'station') {
+              return new Response(MDAPI_SFB1201, {
+                headers: { 'content-type': 'application/json' },
+              });
+            }
+            throw new Error(`Unexpected ${endpoint}`);
+          });
+          try {
+            const res = await runToolContract(noaaMarineGetCurrents, {
+              station_id: 'SFB1201',
+              begin_date: '2012-05-10',
+              end_date: '2012-05-10',
+              series: 'observed',
+              bin: 10,
+            });
+            const hint =
+              (res.structuredContent as { error: { data?: { recovery?: { hint?: string } } } })
+                .error.data?.recovery?.hint ?? '';
+            expect(hint).toContain('2012-05-19 through 2012-09-11');
+            expect(hint).toContain('outside the requested dates');
+            expect(textOf(res)).toContain(hint);
+          } finally {
+            http3.restore();
+          }
+        }
+      });
+
+      it('reports multi-deployment cb0102 span 2004-05-14 to present (latest 2025-01-27), distinguishing before-earliest, inter-deployment gap, and inside-deployment windows', async () => {
+        const http = installCoopsFake((endpoint) => {
+          if (endpoint === 'data') {
+            return new Response(ERR_PRODUCT_NOT_OFFERED, {
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          if (endpoint === 'station') {
+            return new Response(MDAPI_CB0102, { headers: { 'content-type': 'application/json' } });
+          }
+          throw new Error(`Unexpected ${endpoint}`);
+        });
+        onTestFinished(() => http.restore());
+
+        const hintFor = async (date: string) => {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'cb0102',
+            begin_date: date,
+            end_date: date,
+            series: 'observed',
+            bin: 4,
+          });
+          const hint =
+            (res.structuredContent as { error: { data?: { recovery?: { hint?: string } } } }).error
+              .data?.recovery?.hint ?? '';
+          expect(textOf(res)).toContain(hint);
+          return hint;
+        };
+
+        // Before earliest deployment (2004-05-14)
+        const before = await hintFor('2000-01-01');
+        expect(before).toContain('2004-05-14 to present');
+        expect(before).toContain('2025-01-27');
+        expect(before).toContain('after the requested dates');
+
+        // Inter-deployment gap (between 2023-03-27 retrieval and 2023-06-05 deployment)
+        const gap = await hintFor('2023-04-15');
+        expect(gap).toContain('2004-05-14 to present');
+        expect(gap).toContain('2025-01-27');
+        expect(gap).toContain('inter-deployment gap');
+
+        // Inside older deployment (2023-12-05..2024-06-12) — NEVER claims data starts only on 2025-01-27
+        const older = await hintFor('2024-01-01');
+        expect(older).toContain('2004-05-14 to present');
+        expect(older).toContain('2025-01-27');
+        expect(older).toContain('overlap a recorded deployment');
+        expect(older).not.toContain('after the requested dates');
+        expect(older).not.toContain('inter-deployment gap');
+
+        // Inside latest active deployment (since 2025-01-27)
+        const latest = await hintFor('2026-12-26');
+        expect(latest).toContain('2004-05-14 to present');
+        expect(latest).toContain('2025-01-27');
+        expect(latest).toContain('overlap a recorded deployment');
+      });
+
+      it('combines #85 + #86: lowercase sfb1201 resolves to SFB1201, reads mdapi/stations/SFB1201.json, and names 2012-05-19 through 2012-09-11', async () => {
+        const http = installCoopsFake((endpoint, url) => {
+          if (endpoint === 'catalog') {
+            if (url.searchParams.get('type') === 'currentpredictions') {
+              return Response.json({
+                stations: [
+                  {
+                    id: 'SFB1201',
+                    name: 'San Francisco Bay Entrance',
+                    lat: 37.8106,
+                    lng: -122.502,
+                    currbin: 10,
+                    type: 'H',
+                  },
+                ],
+              });
+            }
+            return Response.json({ stations: [] });
+          }
+          if (endpoint === 'data') {
+            if (url.searchParams.get('station') === 'SFB1201') {
+              return new Response(ERR_PRODUCT_NOT_OFFERED, {
+                headers: { 'content-type': 'application/json' },
+              });
+            }
+            return new Response(ERR_ZZ9999, { status: 400 });
+          }
+          if (endpoint === 'station' && url.pathname.endsWith('/SFB1201.json')) {
+            return new Response(MDAPI_SFB1201, { headers: { 'content-type': 'application/json' } });
+          }
+          throw new Error(`Unexpected ${endpoint}: ${url}`);
+        });
+        onTestFinished(() => http.restore());
+
+        const res = await runToolContract(noaaMarineGetCurrents, {
+          station_id: 'sfb1201',
+          begin_date: '2026-12-26',
+          end_date: '2026-12-26',
+          series: 'observed',
+          bin: 10,
+        });
+        const err = (
+          res.structuredContent as {
+            error: {
+              code: number;
+              message: string;
+              data?: { reason?: string; recovery?: { hint?: string } };
+            };
+          }
+        ).error;
+        expect(res.isError).toBe(true);
+        expect(err.code).toBe(JsonRpcErrorCode.NotFound);
+        expect(err.data?.reason).toBe('no_data');
+        expect(err.message).toContain('SFB1201');
+        expect(err.data?.recovery?.hint).toContain('SFB1201');
+        expect(err.data?.recovery?.hint).toContain('2012-05-19 through 2012-09-11');
+        expect(textOf(res)).toContain('2012-05-19 through 2012-09-11');
+        expect(callsTo(http, 'station').map((u) => u.pathname)).toEqual([
+          '/mdapi/prod/webapi/stations/SFB1201.json',
+        ]);
+      });
+
+      it('falls back to generic no_data recovery when mdapi omits deployment dates, and handles active single-deployment meters', async () => {
+        const genericHint =
+          'Try a different date range within the meter deployment period, or use series="predicted" for tidal-current predictions.';
+
+        // Undated meter (has bins, no deployed date) → generic recovery.
+        const httpUndated = installCoopsFake((endpoint) => {
+          if (endpoint === 'data') {
+            return new Response(ERR_PRODUCT_NOT_OFFERED, {
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          if (endpoint === 'station') {
+            return Response.json({
+              count: 1,
+              stations: [{ id: 'TEST01', bins: { units: 'meters', bins: [{ num: 1, depth: 5 }] } }],
+            });
+          }
+          throw new Error(`Unexpected ${endpoint}`);
+        });
+        try {
+          const res = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'TEST01',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'observed',
+            bin: 1,
+          });
+          expect(res.structuredContent).toMatchObject({
+            error: {
+              code: JsonRpcErrorCode.NotFound,
+              data: { reason: 'no_data', recovery: { hint: genericHint } },
+            },
+          });
+        } finally {
+          httpUndated.restore();
+        }
+
+        // Active single-deployment meter: pre-start vs on/after start.
+        setupCoops();
+        const httpActive = installCoopsFake((endpoint) => {
+          if (endpoint === 'data') {
+            return Response.json({ error: { message: 'No data was found.' } });
+          }
+          if (endpoint === 'station') {
+            return Response.json({
+              count: 1,
+              stations: [
+                {
+                  id: 'mi0101',
+                  deployed: '2024-03-01 00:00:00',
+                  retrieved: '',
+                  deployments: {
+                    deployments: [{ deployed: '2024-03-01 00:00:00', retrieved: '' }],
+                  },
+                },
+              ],
+            });
+          }
+          throw new Error(`Unexpected ${endpoint}`);
+        });
+        try {
+          const before = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'mi0101',
+            begin_date: '2024-02-01',
+            end_date: '2024-02-05',
+            series: 'observed',
+          });
+          const beforeHint =
+            (before.structuredContent as { error: { data?: { recovery?: { hint?: string } } } })
+              .error.data?.recovery?.hint ?? '';
+          expect(beforeHint).toContain('since 2024-03-01');
+          expect(beforeHint).toContain('after the requested dates');
+
+          const after = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'mi0101',
+            begin_date: '2024-05-01',
+            end_date: '2024-05-05',
+            series: 'observed',
+          });
+          const afterHint =
+            (after.structuredContent as { error: { data?: { recovery?: { hint?: string } } } })
+              .error.data?.recovery?.hint ?? '';
+          expect(afterHint).toContain('since 2024-03-01');
+          expect(afterHint).toContain('on or after its start');
+        } finally {
+          httpActive.restore();
+        }
+      });
+
+      it('echoes canonical catalog stationId in predicted-mode bin_unavailable and no_predictions errors', async () => {
+        setupCoops();
+        const http = installCoopsFake((endpoint, url) => {
+          if (endpoint === 'catalog' && url.searchParams.get('type') === 'currentpredictions') {
+            return Response.json({
+              stations: [{ id: 'cb0102', name: 'Cape Henry LB 2CH', lat: 36.96, lng: -76.01 }],
+            });
+          }
+          if (endpoint === 'data' && url.searchParams.get('product') === 'currents_predictions') {
+            expect(url.searchParams.get('station')).toBe('cb0102');
+            if (url.searchParams.get('bin') === '999') {
+              return Response.json(
+                { error: { message: 'Wrong Bin Number: Available bin number of cb0102: 4, 14,' } },
+                { status: 400 },
+              );
+            }
+            return Response.json({
+              error: { message: 'No Predictions data was found for station cb0102.' },
+            });
+          }
+          throw new Error(`Unexpected ${endpoint}`);
+        });
+        try {
+          const badBin = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'CB0102',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'predicted',
+            bin: 999,
+          });
+          const binErr = (
+            badBin.structuredContent as {
+              error: { message: string; data?: { reason?: string; recovery?: { hint?: string } } };
+            }
+          ).error;
+          expect(binErr.data?.reason).toBe('bin_unavailable');
+          expect(binErr.message).toContain('Station cb0102');
+          expect(binErr.data?.recovery?.hint).toContain('Station cb0102');
+
+          const noPred = await runToolContract(noaaMarineGetCurrents, {
+            station_id: 'CB0102',
+            begin_date: '2026-12-26',
+            end_date: '2026-12-26',
+            series: 'predicted',
+          });
+          const noPredErr = (
+            noPred.structuredContent as {
+              error: { message: string; data?: { reason?: string } };
+            }
+          ).error;
+          expect(noPredErr.data?.reason).toBe('no_predictions');
+          expect(noPredErr.message).toContain('station cb0102');
+        } finally {
+          http.restore();
+        }
+      });
     });
   });
 });

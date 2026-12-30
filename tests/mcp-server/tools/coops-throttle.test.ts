@@ -248,17 +248,26 @@ describe('noaa_marine_get_flood_days under a CO-OPS throttle', () => {
   const INPUT = { station_id: '9447130', begin_year: 2022, end_year: 2022 };
 
   it('reports upstream_throttled on primary 403 after one annual request and zero optional/catalog reads', async () => {
-    const upstream = fake(THROTTLED);
-    const result = await runToolContract(noaaMarineGetFloodDays, {
-      ...INPUT,
-      include_projections: true,
-    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-28T12:00:00Z'));
+    try {
+      const upstream = fake(THROTTLED);
+      const result = await runToolContract(noaaMarineGetFloodDays, {
+        station_id: '9447130',
+        begin_year: 2026,
+        end_year: 2026,
+        include_projections: true,
+      });
 
-    expectThrottled(result, declaredRecovery(noaaMarineGetFloodDays));
-    expect(callsTo(upstream, 'htf_annual')).toHaveLength(1);
-    expect(callsTo(upstream, 'htf_outlook')).toHaveLength(0);
-    expect(callsTo(upstream, 'htf_projections')).toHaveLength(0);
-    expect(callsTo(upstream, 'catalog')).toHaveLength(0);
+      expectThrottled(result, declaredRecovery(noaaMarineGetFloodDays));
+      expect(callsTo(upstream, 'htf_annual')).toHaveLength(1);
+      expect(callsTo(upstream, 'htf_monthly')).toHaveLength(0);
+      expect(callsTo(upstream, 'htf_outlook')).toHaveLength(0);
+      expect(callsTo(upstream, 'htf_projections')).toHaveLength(0);
+      expect(callsTo(upstream, 'catalog')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps years[] and surfaces wait wording on both surfaces when only outlook or projections is throttled', async () => {
@@ -288,8 +297,113 @@ describe('noaa_marine_get_flood_days under a CO-OPS throttle', () => {
       expect(surface).toContain('couple of minutes');
     }
     expect(callsTo(upstream, 'htf_annual')).toHaveLength(1);
+    expect(callsTo(upstream, 'htf_monthly')).toHaveLength(0);
     expect(callsTo(upstream, 'htf_outlook')).toHaveLength(1);
     expect(callsTo(upstream, 'htf_projections')).toHaveLength(1);
+  });
+
+  it('keeps years[] and year_to_date and surfaces wait wording when only htf_monthly is throttled', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-28T12:00:00Z'));
+    try {
+      const upstream = fake((endpoint, url) => {
+        if (endpoint === 'htf_annual') {
+          return Response.json({
+            count: 1,
+            AnnualFloodCount: [
+              {
+                stnId: '9447130',
+                stnName: 'Seattle, WA',
+                year: 2026,
+                minCount: 2,
+                modCount: 0,
+                majCount: 0,
+                nanCount: 0,
+                percent_completeness: 100,
+              },
+            ],
+          });
+        }
+        if (endpoint === 'htf_monthly') return THROTTLED(endpoint, url);
+        return healthyCoops(endpoint, url);
+      });
+
+      const result = await runToolContract(noaaMarineGetFloodDays, {
+        station_id: '9447130',
+        begin_year: 2026,
+        end_year: 2026,
+      });
+      const structured = result.structuredContent as {
+        notice?: string;
+        years: { through_month?: number; year: number; year_to_date?: boolean }[];
+      };
+
+      expect(result.isError).toBeFalsy();
+      expect(structured.years).toHaveLength(1);
+      expect(structured.years[0]).toMatchObject({ year: 2026, year_to_date: true });
+      expect(structured.years[0]).not.toHaveProperty('through_month');
+      for (const surface of [structured.notice ?? '', textOf(result)]) {
+        expect(surface).toContain('monthly high-tide flooding coverage read');
+        expect(surface).toContain('couple of minutes');
+        expect(surface).toContain('processed months');
+      }
+      expect(textOf(result)).toContain('[year_to_date]');
+      expect(textOf(result)).not.toContain('through 2026-');
+      expect(callsTo(upstream, 'htf_monthly')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('omits year_to_date and surfaces wait wording when prior-year htf_monthly is throttled on rollover', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-15T12:00:00Z'));
+    try {
+      const upstream = fake((endpoint, url) => {
+        if (endpoint === 'htf_annual') {
+          return Response.json({
+            count: 1,
+            AnnualFloodCount: [
+              {
+                stnId: '9447130',
+                stnName: 'Seattle, WA',
+                year: 2026,
+                minCount: 2,
+                modCount: 0,
+                majCount: 0,
+                nanCount: 0,
+                percent_completeness: 100,
+              },
+            ],
+          });
+        }
+        if (endpoint === 'htf_monthly') return THROTTLED(endpoint, url);
+        return healthyCoops(endpoint, url);
+      });
+
+      const result = await runToolContract(noaaMarineGetFloodDays, {
+        station_id: '9447130',
+        begin_year: 2026,
+        end_year: 2026,
+      });
+      const structured = result.structuredContent as {
+        notice?: string;
+        years: { through_month?: number; year: number; year_to_date?: boolean }[];
+      };
+
+      expect(result.isError).toBeFalsy();
+      expect(structured.years).toHaveLength(1);
+      expect(structured.years[0]).not.toHaveProperty('year_to_date');
+      expect(structured.years[0]).not.toHaveProperty('through_month');
+      for (const surface of [structured.notice ?? '', textOf(result)]) {
+        expect(surface).toContain('2026 monthly high-tide flooding coverage read');
+        expect(surface).toContain('couple of minutes');
+        expect(surface).toContain('may still exclude recent unprocessed months');
+      }
+      expect(callsTo(upstream, 'htf_monthly')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
