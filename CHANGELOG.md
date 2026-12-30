@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.8.1](changelog/0.8.x/0.8.1.md) — 2026-12-29
+
+Fixes Great Lakes high_low water-level handling, flood-day partial-year cutoffs and blank outlook rows, and CO-OPS current-station casing and observed recovery hints.
+
 ## [0.8.0](changelog/0.8.x/0.8.0.md) — 2026-12-28
 
 Adds CO-OPS high-tide flooding counts, observed current meters, historical water-level records, station disclaimers, and paged NDBC conditions.

@@ -1,6 +1,6 @@
 # noaa-marine-mcp-server - Directory Structure
 
-Generated on: 2026-12-28 22:00:19
+Generated on: 2026-12-30 00:36:58
 
 ```text
 noaa-marine-mcp-server/
@@ -210,6 +210,8 @@ noaa-marine-mcp-server/
 │   │   │   ├── currents-cb0102-bin4-metric-gmt.json
 │   │   │   ├── currents-cb0102-bin999.json
 │   │   │   ├── currents-cb0102-empty-20240101.json
+│   │   │   ├── currents-mi0101-bin4-english-lstldt.json
+│   │   │   ├── currents-predictions-cb0102-20261226.json
 │   │   │   ├── currents-PUG1701-bin33-20170501.json
 │   │   │   ├── currents-PUG1701-nobin.json
 │   │   │   ├── currents-zz9999.json
@@ -217,13 +219,23 @@ noaa-marine-mcp-server/
 │   │   │   ├── htf-annual-9063020.json
 │   │   │   ├── htf-annual-9447130.json
 │   │   │   ├── htf-annual-9999999.json
+│   │   │   ├── htf-monthly-8447386-2026.json
+│   │   │   ├── htf-monthly-8665530-2025.json
+│   │   │   ├── htf-monthly-8665530-2026.json
+│   │   │   ├── htf-monthly-8665530-2027.json
+│   │   │   ├── htf-monthly-9447130-2026.json
+│   │   │   ├── htf-outlook-8770822.json
 │   │   │   ├── htf-outlook-9063020.json
+│   │   │   ├── htf-outlook-9419750.json
+│   │   │   ├── htf-outlook-9439040.json
+│   │   │   ├── htf-outlook-9443090.json
 │   │   │   ├── htf-outlook-9447130.json
 │   │   │   ├── htf-projection-9063020.html
 │   │   │   ├── htf-projection-9447130.json
 │   │   │   ├── mdapi-ACT4176-expanded.json
 │   │   │   ├── mdapi-cb0102-expanded.json
 │   │   │   ├── mdapi-PUG1701-expanded.json
+│   │   │   ├── mdapi-SFB1201-expanded.json
 │   │   │   ├── mdapi-station-8761724.json
 │   │   │   ├── mdapi-station-8775241.json
 │   │   │   ├── mdapi-station-9063007.json
