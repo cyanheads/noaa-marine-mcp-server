@@ -4,7 +4,7 @@ description: Gates and conventions for the noaa_marine_* tools (NOAA CO-OPS tide
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.5"
+  version: "1.6"
 ---
 
 ## Scope
@@ -59,6 +59,6 @@ Present everything on one clock (Gate 5) and in one unit system.
 
 **Storm surge and historical peaks.** Pick a `water_level` gauge (Gate 2) and call `noaa_marine_get_water_level` at `6min` (current/recent storms) or `hourly` (verified archives) for `residual_summary` (`max_surge`, `max_drawdown`) and `observed_extremes`. Request MHHW to read heights above typical high tide and compare `observed_extremes.max` against `flood_thresholds`. Check `station_disclaimers`, note any `inferred: true` / `inferred_count` rows, and pass `include_records: true` to compare against `highest_water_levels` (times always GMT; `"00:00"` may mean unknown peak time).
 
-**Long-term sea level and high-tide flooding.** Call `noaa_marine_get_monthly_means` over decades (raise `limit` up to 1,000) and read `noaa_trend` in its own `trend_units` label (never convert between unit systems), alongside `datum_epoch` and `station_disclaimers`. For coastal flooding frequency, call `noaa_marine_get_flood_days` for annual counts (Gate 7; current UTC year carries `year_to_date: true`), the latest May–April meteorological-year `outlook`, and opt-in decadal `projections`.
+**Long-term sea level and high-tide flooding.** Call `noaa_marine_get_monthly_means` over decades (raise `limit` up to 1,000) and read `noaa_trend` in its own `trend_units` label (never convert between unit systems), alongside `datum_epoch` and `station_disclaimers`. For coastal flooding frequency, call `noaa_marine_get_flood_days` for annual counts (Gate 7; NOAA processes annual counts ~2 months behind, so partial processed years carry `year_to_date: true` and `through_month`, and `percent_complete` covers processed months only), the latest May–April meteorological-year `outlook`, and opt-in decadal `projections`.
 
-**Currents at depth and observed meters.** For predicted timing at depth, call `noaa_marine_get_currents` (`series: "predicted"`) with a `bin` from `bins[]` (depths in feet on search). For measured CO-OPS currents, call `noaa_marine_get_currents` with `series: "observed"` on a station carrying `observed_currents: true` (or a historical survey with an explicit `bin`); meter bins and defaults can differ from prediction `bins[]`, `depth` is `null` outside the top-level deployment, and direction flows **toward**. For an offshore vertical profile, call `noaa_marine_get_current_profile` (NDBC ADCP: depth in m, speed in cm/s, direction **toward**).
+**Currents at depth and observed meters.** For predicted timing at depth, call `noaa_marine_get_currents` (`series: "predicted"`) with a `bin` from `bins[]` (depths in feet on search). For measured CO-OPS currents, find active meters with `source: "coops"` (omitting `types`) and pick a row carrying `observed_currents: true` (or use a historical Survey station ID with an explicit `bin`), then call `noaa_marine_get_currents` with `series: "observed"`; meter bins and defaults can differ from prediction `bins[]`, `depth` is `null` outside the top-level deployment, `no_data` recovery names recorded deployment dates when available, and direction flows **toward**. For an offshore vertical profile, call `noaa_marine_get_current_profile` (NDBC ADCP: depth in m, speed in cm/s, direction **toward**).
